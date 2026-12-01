@@ -18,6 +18,38 @@ AVAILABLE, FAILED = "available", "failed"
 UNSAVE_VALUES = ("", "unsaved", "not_saved")
 
 
+class Completed:
+    """Downloaded saved links: one row per post, only ever appended. A re-download keeps the first row."""
+
+    HEADER = ["post_id", "link", "method", "downloaded_at"]
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self.known: set[str] = set()
+        if not path.exists():
+            return
+        with path.open(newline="", encoding="utf-8-sig") as file:
+            reader = csv.DictReader(file)
+            if reader.fieldnames != self.HEADER:  # an unexpected file is refused rather than appended to
+                raise ValueError(f"{path} should have the columns {', '.join(self.HEADER)}")
+            self.known = {row["post_id"] for row in reader}
+
+    def add(self, post_id: str, link: str, method: str, when: str) -> None:
+        """The row is on disk when this returns."""
+        if post_id in self.known:
+            return
+        new = not self.path.exists()
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with self.path.open("a", newline="", encoding="utf-8-sig" if new else "utf-8") as file:
+            writer = csv.writer(file)
+            if new:
+                writer.writerow(self.HEADER)
+            writer.writerow([post_id, csv_safe(link), method, when])
+            file.flush()
+            os.fsync(file.fileno())
+        self.known.add(post_id)
+
+
 class Marks:
     """One row per post ID, rewritten safely after every change."""
 

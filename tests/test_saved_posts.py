@@ -16,7 +16,7 @@ from selenium.webdriver.common.keys import Keys
 
 from public_reels import cli as public_cli
 from public_reels import core, pictures, video
-from public_reels.marks import Marks
+from public_reels.marks import Completed, Marks
 from public_reels.store import Store
 from saved_posts import cli
 from saved_posts.instagram import login, post, saved
@@ -561,7 +561,7 @@ def check_unsave_command(folder: Path) -> None:
     """Link selection, the log, preview, the limit and logout, using public mode's own history."""
     folder.mkdir()
     store = Store(folder / "downloads")
-    for post_id in ("first", "gone", "done", "second"):
+    for post_id in ("first", "gone", "done", "second", "moved"):
         source = store.new_work_dir() / f"{post_id}.jpg"
         source.write_text("data")
         record = {"platform": "instagram", "post_id": post_id, "source_url": "u", "account": "a", "caption": "",
@@ -583,14 +583,16 @@ def check_unsave_command(folder: Path) -> None:
     database = folder / "downloads" / "vault.db"
     before = database.read_bytes()
     with contextlib.closing(open_history(database)) as history:
-        ready, notes = pick_links(history, links, log.done())
+        ready, notes = pick_links(history, links.read_text().split("\n"), log.done())
     assert ready == ["first", "second"] and len(notes) == 1 and notes[0].startswith("gone: stays saved: missing")
 
     originals = cli.HISTORY, cli.LINKS, cli.UNSAVE_LOG, cli.STATUS, cli.LOGIN_FILE, cli.chrome, cli.Browser
     cli.HISTORY, cli.LINKS, cli.UNSAVE_LOG, cli.LOGIN_FILE = database, links, log_file, folder / "no-login.json"
     status = cli.STATUS = folder / "status.csv"
     # An older five-column file. "first" has no row yet; "done" was unsaved earlier; "never" wasn't downloaded.
-    status.write_text("post_id,link,status,reason,checked_at\nsecond,u2,available,,t2\nnever,u3,failed,no,t3\n")
+    # "moved" was moved out of the links file once downloaded, so only this file lists it.
+    status.write_text("post_id,link,status,reason,checked_at\nsecond,u2,available,,t2\nnever,u3,failed,no,t3\n"
+                      f"moved,{base}moved/,available,,t4\n")
     log.write("never", "unsaved")
 
     def rows() -> dict:
@@ -601,7 +603,7 @@ def check_unsave_command(folder: Path) -> None:
     @contextlib.contextmanager
     def fake_chrome():
         opened.append(True)
-        yield PostDriver({"first": "saved", "second": "saved"}, actions, log_file)
+        yield PostDriver({"first": "saved", "second": "saved", "moved": "saved"}, actions, log_file)
 
     def run(limit, preview):
         output = io.StringIO()
@@ -615,19 +617,19 @@ def check_unsave_command(folder: Path) -> None:
     try:
         size, status_before = log_file.stat().st_size, status.read_bytes()
         code, output = run(0, True)
-        assert code == 0 and not opened and base + "first/" in output and base + "second/" in output
+        assert code == 0 and not opened and all(f"{base}{i}/" in output for i in ("first", "second", "moved"))
         assert log_file.stat().st_size == size and status.read_bytes() == status_before
         code, output = run(1, False)
         assert code == 0 and clicks(actions) == ["first"] and "unsaved: 1" in output and "THIS UNSAVES" in output
         # The earlier unsave is filled in, this run's is added, and a post never downloaded stays as it was.
-        assert rows() == {"second": ("available", ""), "never": ("failed", ""), "done": ("available", "unsaved"),
-                          "first": ("available", "unsaved")}
+        assert rows() == {"second": ("available", ""), "never": ("failed", ""), "moved": ("available", ""),
+                          "done": ("available", "unsaved"), "first": ("available", "unsaved")}
         assert Marks(status).get("first")["unsave_at"].endswith("Z") and Marks(status).get("second")["link"] == "u2"
-        code, output = run(10, False)  # the first one is in the log now, so only the second is opened
-        assert code == 0 and clicks(actions) == ["first", "second"] and len(opened) == 2
+        code, output = run(10, False)  # the first one is in the log now; the links file comes before the status file
+        assert code == 0 and clicks(actions) == ["first", "second", "moved"] and len(opened) == 2
         code, output = run(10, False)
         assert code == 0 and len(opened) == 2 and "Chrome wasn't opened" in output
-        assert rows()["second"] == ("available", "unsaved")
+        assert rows()["second"] == rows()["moved"] == ("available", "unsaved")
         # A stopped run still updates the file.
         status.write_text("post_id,link,status,reason,checked_at\n")
         saved.sign_in = lambda *_: (_ for _ in ()).throw(StopRun("check"))
@@ -773,7 +775,7 @@ def check_login_download(folder: Path) -> None:
     base = "https://www.instagram.com/p/"
     links, batch, status = folder / "links.txt", folder / "batch.txt", folder / "status.csv"
     log_file = folder / "unsave.jsonl"
-    links.write_text(f"{base}old/\n{base}new/\n{base}recent/\n{base}done/\n")
+    # No links file: by default, failed links come from the status file, where they were moved.
     status.write_text("post_id,link,status,reason,checked_at\n"
                       f"recent,{base}recent/,failed,x,2026-02-01\nold,{base}old/,failed,x,2026-01-01\n"
                       f"done,{base}done/,available,,t\n")
@@ -830,6 +832,7 @@ def check_login_download(folder: Path) -> None:
                  public_cli.shutil.which)
     cli.LINKS, cli.STATUS, cli.UNSAVE_LOG, cli.LOGIN_FILE = links, status, log_file, folder / "no-login.json"
     cli.HISTORY = store_root / "vault.db"
+    original_completed, cli.COMPLETED = cli.COMPLETED, folder / "completed.csv"
     cli.chrome, cli.save_post = fake_chrome, fake_save
     cli.Browser = lambda driver: Browser(driver, sleep=lambda _: None)
     saved.sign_in = lambda browser, _credentials: setattr(browser, "login_prompted", False)
@@ -862,7 +865,7 @@ def check_login_download(folder: Path) -> None:
         before = status.read_bytes()
         code, text = run(preview=True)
         assert code == 0 and not opened and status.read_bytes() == before and not log_file.exists()
-        assert text.index(base + "old/") < text.index(base + "recent/") and base + "new/" not in text
+        assert text.index(base + "old/") < text.index(base + "recent/") and base + "done/" not in text
 
         # A failed download stays saved. A good one is downloaded first, then unsaved.
         broken["old"] = video.ReelError("gone")
@@ -871,6 +874,7 @@ def check_login_download(folder: Path) -> None:
         assert steps() == [("fetch", "recent"), ("open", "recent"), ("click", "recent")]
         assert Marks(status).get("old")["reason"] == "Logged in: gone" and unsave_column("old") == ""
         assert unsave_column("recent") == "unsaved" and "recent: unsaved" in text
+        assert Completed(cli.COMPLETED).known == {"recent"} and ",logged_in," in cli.COMPLETED.read_text()
 
         # A failed CSV write means no unsave.
         broken.clear()
@@ -963,6 +967,7 @@ def check_login_download(folder: Path) -> None:
         (cli.LINKS, cli.STATUS, cli.UNSAVE_LOG, cli.HISTORY, cli.LOGIN_FILE, cli.chrome, cli.Browser,
          cli.save_post, saved.sign_in, saved.end_session, public_cli.DOWNLOADS, public_cli.time.sleep,
          public_cli.shutil.which) = originals
+        cli.COMPLETED = original_completed
 
 
 def check_link_file(folder: Path) -> None:
@@ -982,6 +987,19 @@ def check_link_file(folder: Path) -> None:
     again.add("d")
     assert again.added == 1
     assert path.read_text().endswith("/p/b/\nhttps://www.instagram.com/reel/c/\nhttps://www.instagram.com/p/d/\n")
+
+    # Collect doesn't add back a post that was moved to the status file.
+    status = folder / "moved-status.csv"
+    status.write_text("post_id,link,status,reason,checked_at\nmoved,https://www.instagram.com/p/moved/,failed,x,t\n")
+    originals = cli.LINKS, cli.STATUS, cli._walk_saved
+    cli.LINKS, cli.STATUS = path, status
+    cli._walk_saved = lambda _scrolls, found: [found(i) for i in ("moved", "e")] and True
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            assert cli.collect(1) == 0
+    finally:
+        cli.LINKS, cli.STATUS, cli._walk_saved = originals
+    assert "/moved/" not in path.read_text() and path.read_text().endswith("/p/d/\nhttps://www.instagram.com/p/e/\n")
 
     missing, cli.HISTORY = cli.HISTORY, folder / "no" / "vault.db"
     original_walk, cli._walk_saved = cli._walk_saved, lambda *a: (_ for _ in ()).throw(AssertionError("opened"))

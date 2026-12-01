@@ -1,16 +1,19 @@
 """Command line entry point. Paths are relative to the folder the command runs in."""
 
 import argparse
+import os
 import random
 import shutil
 import sqlite3
 import sys
+import tempfile
 import time
 from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 
 from public_reels.core import parse_url, read_links, save_post, saved_record
-from public_reels.marks import AVAILABLE, FAILED, Marks
+from public_reels.marks import AVAILABLE, FAILED, Completed, Marks
 from public_reels.store import SessionCsv, Store
 from public_reels.video import ReelError
 
@@ -18,10 +21,11 @@ LINKS = Path("private_data/links.txt")
 DOWNLOADS = Path("downloads")
 SCOPE = "Public posts only (Facebook: reels only)"
 ERRORS = (ValueError, ReelError, OSError, sqlite3.Error)
+DOWNLOAD_PAUSE_SECONDS = 5
 
 # For saved links, where the list can be long.
 DEFAULT_LIMIT = 10
-PAUSE_SECONDS = (10, 20)
+PAUSE_SECONDS = (DOWNLOAD_PAUSE_SECONDS, DOWNLOAD_PAUSE_SECONDS)
 MAX_FAILURES_IN_A_ROW = 5
 RATE_LIMIT_SIGNS = ("exceeded the rate-limit", "HTTP Error 429", "HTTPError 429")
 
@@ -31,21 +35,61 @@ def _printable(text: str | None) -> str:
     return "".join(c if c.isprintable() else " " for c in text or "")
 
 
-def load_links(path: Path) -> list[tuple[int, str]] | None:
-    """Check the tools and read the links. Print the problem and return None if either fails."""
+def tools_found() -> bool:
     missing = [tool for tool in ("ffmpeg", "ffprobe") if not shutil.which(tool)]
     if missing:
         print(f"Error: {' and '.join(missing)} not found. Install with: brew install ffmpeg", file=sys.stderr)
+    return not missing
+
+
+def load_links(path: Path, allow_empty: bool = False) -> list[tuple[int, str]] | None:
+    """Check the tools and read the links. Print the problem and return None if either fails."""
+    if not tools_found():
         return None
     try:
         links = read_links(path)
     except (OSError, UnicodeError) as error:
         print(f"Error: cannot read {path.resolve()}: {error}", file=sys.stderr)
         return None
-    if not links:
+    if not links and not allow_empty:
         print(f"Error: no links in {path.resolve()}", file=sys.stderr)
         return None
     return links
+
+
+def _instagram_id(line: str) -> str | None:
+    """The post ID of an Instagram link line. None for comments, blank lines and anything else."""
+    try:
+        platform, post_id, _ = parse_url(line.strip().lstrip("﻿"))
+    except ValueError:
+        return None
+    return post_id if platform == "instagram" else None
+
+
+def remove_link(path: Path, post_id: str) -> None:
+    """Take every line of this post out of the links file. Other lines are kept byte for byte.
+
+    ponytail: no file lock, so a link appended by insta-collect during the rewrite could be lost. Don't run both.
+    """
+    lines = path.read_bytes().decode("utf-8").split("\n")
+    kept = [line for line in lines if _instagram_id(line) != post_id]
+    if len(kept) == len(lines):
+        return
+    handle, name = tempfile.mkstemp(dir=path.parent, prefix=".links-", suffix=".tmp")
+    temporary = Path(name)
+    try:
+        with open(handle, "w", encoding="utf-8", newline="") as file:
+            file.write("\n".join(kept))
+            file.flush()
+            os.fsync(file.fileno())
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def _where(number: int, post_id: str) -> str:
+    """Line 0 is a link taken from the status file, not the links file."""
+    return f"Line {number}" if number else post_id
 
 
 def _saved_text(record: dict) -> str:
@@ -61,9 +105,14 @@ def download(links_path: Path = LINKS) -> int:
     store = Store(DOWNLOADS)
     session = SessionCsv(DOWNLOADS / "sessions")
     failures = 0
+    pause = False  # an already saved post makes no request, so nothing to wait after
     for number, link in links:
+        if pause:
+            time.sleep(DOWNLOAD_PAUSE_SECONDS)
+        pause = True
         try:
             record, downloaded = save_post(link, store)
+            pause = downloaded
         except ERRORS as error:
             failures += 1
             print(f"Line {number}: failed: {error}", file=sys.stderr)
@@ -83,17 +132,25 @@ def download(links_path: Path = LINKS) -> int:
 
 
 def download_saved(links_path: Path, status_path: Path, limit: int, retry_failed: bool) -> int:
-    """Download saved Instagram links and mark each one. limit counts download attempts; 0 means all."""
-    links = load_links(links_path)
+    """Download saved Instagram links and mark each one. limit counts download attempts; 0 means all.
+
+    A link moves from the links file to the status file once it is marked. Failed ones come back from there.
+    """
+    links = load_links(links_path, allow_empty=True)
     if links is None:
         return 1
     try:
         marks = Marks(status_path)
+        completed = Completed(status_path.parent / "completed.csv")
     except (OSError, ValueError) as error:
         print(f"Error: cannot use {status_path.resolve()}: {error}. Nothing was changed.", file=sys.stderr)
         return 1
+    failed = [(0, row["link"]) for row in marks.rows.values() if row["status"] == FAILED]
     try:
-        return run_saved(links, marks, Store(DOWNLOADS), limit, retry_failed)
+        return run_saved(
+            links + failed, marks, Store(DOWNLOADS), limit, retry_failed, on_marked=partial(remove_link, links_path),
+            completed=completed,
+        )
     except (OSError, sqlite3.Error) as error:
         print(f"Error: the run stopped: {error}", file=sys.stderr)
         return 1
@@ -117,8 +174,15 @@ def run_saved(
     max_failures: int = MAX_FAILURES_IN_A_ROW,
     reason_prefix: str = "",
     on_available: Callable[[str], None] | None = None,
+    on_marked: Callable[[str], None] = lambda _post_id: None,
+    completed: Completed | None = None,
+    method: str = "public",
 ) -> int:
-    """The saved links loop. The defaults are public mode's; saved posts mode passes its logged-in ones."""
+    """The saved links loop. The defaults are public mode's; saved posts mode passes its logged-in ones.
+
+    on_marked(post_id) runs once the post has a row in the status file. A link numbered 0 came from that file.
+    Each post this run downloads and marks available is added to completed, with method.
+    """
     fetch = fetch or save_post
     session = SessionCsv(DOWNLOADS / "sessions")
     invalid = skipped = 0
@@ -142,27 +206,32 @@ def run_saved(
             saved.append((number, post_id, link, record))
         elif (marks.get(post_id) or {}).get("status") == FAILED and not retry_failed:
             skipped += 1
+            on_marked(post_id)
         else:
             pending.append((number, post_id, link))
 
-    def finish(post_id: str, link: str, record: dict) -> bool:
-        """A post is available only once its description CSV row is also written."""
+    def finish(post_id: str, link: str, record: dict, fresh: bool = False) -> bool:
+        """A post is available only once its description CSV row is also written. fresh: this run downloaded it."""
         try:
             session.add(record)
         except OSError as error:
             marks.mark(post_id, link, FAILED, f"The post is saved, but the CSV write failed: {error}")
             print(f"{post_id}: the post is saved, but the CSV write failed: {error}", file=sys.stderr)
+            on_marked(post_id)
             return False
         mark = marks.get(post_id)
         if not mark or (mark["status"], mark["link"]) != (AVAILABLE, link):
             marks.mark(post_id, link, AVAILABLE)
+        on_marked(post_id)
+        if completed and fresh:  # before the unsave, which can stop the run
+            completed.add(post_id, link, method, record["downloaded_at"])
         if on_available:
             on_available(post_id)
         return True
 
     failures = downloaded = already = 0
     for number, post_id, link, record in saved:  # no network, so no pause and no limit
-        print(f"Line {number}: already saved: {_saved_text(record)}", flush=True)
+        print(f"{_where(number, post_id)}: already saved: {_saved_text(record)}", flush=True)
         if finish(post_id, link, record):
             already += 1
         else:
@@ -178,18 +247,19 @@ def run_saved(
             time.sleep(random.uniform(*pause_seconds))
         attempted += 1
         try:
-            record, _ = fetch(link, store, redo_empty=True)
+            record, fresh = fetch(link, store, redo_empty=True)
         except ERRORS as error:
-            print(f"Line {number}: failed: {error}", file=sys.stderr, flush=True)
+            print(f"{_where(number, post_id)}: failed: {error}", file=sys.stderr, flush=True)
             if any(sign in str(error) for sign in stop_signs):
                 stopped = "Instagram is limiting requests. That link was not marked. Wait before running again."
                 break
             failures += 1
             in_a_row += 1
             marks.mark(post_id, link, FAILED, f"{reason_prefix}{error}")
+            on_marked(post_id)
         else:
-            print(f"Line {number}: downloaded: {_saved_text(record)}", flush=True)
-            if finish(post_id, link, record):
+            print(f"{_where(number, post_id)}: downloaded: {_saved_text(record)}", flush=True)
+            if finish(post_id, link, record, fresh):
                 downloaded += 1
                 in_a_row = 0
             else:

@@ -332,42 +332,53 @@ def check_saved_run(folder: Path) -> None:
         output = io.StringIO()
         with contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
             code = cli.download_saved(links, status, limit, retry)
-        assert all(10 <= wait <= 20 for wait in waits) and len(waits) == max(len(tried) - 1, 0)
+        assert all(wait == 5 for wait in waits) and len(waits) == max(len(tried) - 1, 0)
         return code, output.getvalue()
 
     def statuses() -> dict:
         return {key: row["status"] for key, row in Marks(status).rows.items()}
 
+    def completed() -> list:
+        with (folder / "completed.csv").open(newline="", encoding="utf-8-sig") as file:
+            return [(row["post_id"], row["method"], bool(row["downloaded_at"])) for row in csv.DictReader(file)]
+
     cli.DOWNLOADS, cli.save_post, cli.time.sleep = store.root, fake_save, waits.append
     cli.shutil.which = lambda tool: tool
     try:
         write_links(["a", "b", "c", "d"])
-        links.write_text(links.read_text() + "https://www.instagram.com/reel/a/\nhttps://www.facebook.com/reel/1\n")
-        before = links.read_bytes()
+        fb = "https://www.facebook.com/reel/1\n"
+        links.write_text("# mine\n\n" + links.read_text() + "https://www.instagram.com/reel/a/\n" + fb)
         broken["b"] = "restricted"
         code, text = run(limit=2)
         assert code == 1 and tried == ["a", "b"] and statuses() == {"a": "available", "b": "failed"}
-        assert "2 not tried yet" in text and "invalid lines 1" in text and links.read_bytes() == before
+        assert "2 not tried yet" in text and "invalid lines 1" in text
+        # Marked links, with every line of the same post, move to the status file. Other lines stay as they were.
+        assert links.read_text() == "# mine\n\nhttps://www.instagram.com/p/c/\nhttps://www.instagram.com/p/d/\n" + fb
+        assert completed() == [("a", "public", True)]  # only downloads, not failures
 
-        # Saved work isn't repeated, failed links are skipped, and the limit counts only attempts.
+        # Failed links come from the status file and are skipped; the limit counts only attempts.
         code, text = run(limit=2)
-        assert tried == ["c", "d"] and "already saved 1" in text and "Skipped 1" in text
+        assert tried == ["c", "d"] and "Skipped 1" in text and links.read_text() == "# mine\n\n" + fb
         broken.clear()
-        write_links(["a", "b", "c", "d"])
+        write_links(["a", "b", "c", "d"])  # links already marked are moved without a download
         code, _ = run()
-        assert code == 0 and tried == [] and statuses()["b"] == "failed"
-        code, _ = run(retry=True)
+        assert code == 0 and tried == [] and statuses()["b"] == "failed" and links.read_text() == ""
+        code, _ = run(retry=True)  # an empty links file still retries from the status file
         assert code == 0 and tried == ["b"] and set(statuses().values()) == {"available"}
 
-        # A missing or zero byte file is downloaded again.
+        # A missing or zero byte file is downloaded again when its link is added back.
         files = [Path(store.get("instagram", i)["files"][0]) for i in ("a", "c")]
         files[0].unlink()
         files[1].write_bytes(b"")
+        write_links(["a", "c"])
         run()
         assert tried == ["a", "c"] and all(f.stat().st_size > 0 for f in files)
+        # A re-download keeps the first row; already saved posts get none.
+        assert [row[0] for row in completed()] == ["a", "c", "d", "b"]
 
         # A post downloaded earlier by other means is marked available without a download.
         status.unlink()
+        write_links(["a", "b", "c", "d"])
         run()
         assert tried == [] and set(statuses().values()) == {"available"} and len(statuses()) == 4
 
@@ -388,6 +399,7 @@ def check_saved_run(folder: Path) -> None:
         # A success resets the count.
         status.unlink()
         del broken["x4"]
+        write_links(ids)
         run(limit=0)
         assert tried == ids
 
@@ -401,6 +413,7 @@ def check_saved_run(folder: Path) -> None:
         broken["r2"] = "Picture download failed: HTTPError 429"
         run()
         assert tried == ["r2"] and "r2" not in statuses()
+        assert links.read_text() == "https://www.instagram.com/p/r2/\nhttps://www.instagram.com/p/r3/\n"
 
         # A failed CSV write means the post isn't marked available.
         broken.clear()
@@ -415,15 +428,15 @@ def check_saved_run(folder: Path) -> None:
             code, _ = run()
         finally:
             cli.SessionCsv.add = real_add
-        assert code == 1 and statuses()["r1"] == "failed"
-        run()
+        assert code == 1 and statuses()["r1"] == "failed" and links.read_text() == ""
+        run(retry=True)
         assert statuses()["r1"] == "available" and tried == []
 
         # An unreadable status file stops the run before any download.
         status.write_text("junk\n")
         write_links(["new"])
         code, text = run()
-        assert code == 1 and tried == [] and status.read_text() == "junk\n"
+        assert code == 1 and tried == [] and status.read_text() == "junk\n" and "/new/" in links.read_text()
     finally:
         cli.DOWNLOADS, cli.save_post, cli.time.sleep, cli.shutil.which = originals
 

@@ -16,7 +16,7 @@ from selenium.common.exceptions import WebDriverException
 
 from public_reels import cli as public_cli
 from public_reels.core import parse_url, save_post, saved_record
-from public_reels.marks import FAILED, Marks
+from public_reels.marks import FAILED, Completed, Marks
 from public_reels.store import Store
 from public_reels.video import SESSION_COOKIE, SessionLost
 from saved_posts.instagram import login, post, saved
@@ -28,6 +28,7 @@ LINKS = PRIVATE / "links.txt"
 STATUS = PRIVATE / "status.csv"  # also written by the saved links download
 SAVED_URL = PRIVATE / "saved_url.txt"
 UNSAVE_LOG = PRIVATE / "unsave_log.jsonl"
+COMPLETED = PRIVATE / "completed.csv"  # also written by the saved links download
 LOGIN_FILE = Path("zz_saved/logins/insta.json")
 HISTORY = Path("downloads/vault.db")
 DEFAULT_SCROLLS = 5
@@ -149,8 +150,9 @@ def _walk_saved(max_scrolls: int, found) -> bool:
 def collect(max_scrolls: int) -> int:
     try:
         links = LinkFile(LINKS)
-    except (OSError, UnicodeError) as error:
-        print(f"Error: cannot read {LINKS.resolve()}: {error}", file=sys.stderr)
+        links.known.update(Marks(STATUS).rows)  # tried links were moved there, so they aren't added again
+    except (OSError, UnicodeError, ValueError) as error:
+        print(f"Error: cannot read {LINKS.resolve()} or {STATUS}: {error}", file=sys.stderr)
         return 1
     try:
         finished = _walk_saved(max_scrolls, links.add)
@@ -181,14 +183,18 @@ def unsave(limit: int, preview: bool) -> int:
     with closing(history):
         log = UnsaveLog(UNSAVE_LOG)
         try:
-            ready, notes = pick_links(history, LINKS, log.done())
+            # Downloaded links were moved from the links file to the status file.
+            lines = LINKS.read_text(encoding="utf-8-sig").split("\n")
+            lines += [row["link"] for row in Marks(STATUS).rows.values()]
+            ready, notes = pick_links(history, lines, log.done())
         except (OSError, UnicodeError, ValueError, sqlite3.Error) as error:
             print(f"Error: {error}", file=sys.stderr)
             return 1
         for note in notes:
             print(note)
         batch = ready[:limit] if limit else ready
-        print(f"{len(ready)} posts in {LINKS} are downloaded and not yet unsaved. This run covers {len(batch)}.")
+        print(f"{len(ready)} posts in {LINKS} and {STATUS.name} are downloaded and not yet unsaved. "
+              f"This run covers {len(batch)}.")
         if preview:
             for post_id in batch:
                 print(post.POST_URL.format(post_id))
@@ -265,21 +271,25 @@ def _to_handle(
 def download(links_path: Path | None, limit: int, preview: bool) -> int:
     """Download while logged in, and unsave each post once it is downloaded.
 
-    Without links_path, only links marked failed. limit caps the posts handled; 0 means all.
+    Without links_path, only links marked failed in the status file. limit caps the posts handled; 0 means all.
     """
-    links = public_cli.load_links(links_path or LINKS)
-    if links is None:
+    links = [] if links_path is None else public_cli.load_links(links_path)
+    if links is None or not public_cli.tools_found():
         return 1
     log = UnsaveLog(UNSAVE_LOG)
     try:
         done = log.done()
-        ready = _to_handle(links, Marks(STATUS), Store(public_cli.DOWNLOADS), done, failed_only=links_path is None)
+        marks = Marks(STATUS)
+        completed = Completed(COMPLETED)
+        if links_path is None:  # failed links were moved from the links file to the status file
+            links = [(0, row["link"]) for row in marks.rows.values()]
+        ready = _to_handle(links, marks, Store(public_cli.DOWNLOADS), done, failed_only=links_path is None)
     except (OSError, ValueError, sqlite3.Error) as error:  # before Chrome, so you don't log in for nothing
         print(f"Error: {error}", file=sys.stderr)
         return 1
     batch = ready[:limit] if limit else ready
     kind = "marked failed and not downloaded" if links_path is None else "not downloaded or not yet unsaved"
-    print(f"{len(ready)} posts in {links_path or LINKS} are {kind}. This run covers {len(batch)}.")
+    print(f"{len(ready)} posts in {links_path or STATUS} are {kind}. This run covers {len(batch)}.")
     if preview:
         for _, link, downloaded in batch:
             print(f"{link}  (unsave only)" if downloaded else link)
@@ -323,7 +333,7 @@ def download(links_path: Path | None, limit: int, preview: bool) -> int:
                     retry_failed=True, fetch=partial(save_post, cookies=cookies),
                     pause_seconds=(POST_GAP_SECONDS, POST_GAP_SECONDS), stop_signs=LOGGED_IN_STOP_SIGNS,
                     max_failures=LOGGED_IN_MAX_FAILURES, reason_prefix="Logged in: ",
-                    on_available=unsave_unfinished,
+                    on_available=unsave_unfinished, completed=completed, method="logged_in",
                 ))
             except SessionLost:
                 raise StopRun("Instagram ended the login session. That link was not marked.") from None

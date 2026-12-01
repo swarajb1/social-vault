@@ -105,12 +105,12 @@ def update_status(marks: Marks, history: sqlite3.Connection, log: UnsaveLog) -> 
     ])
 
 
-def pick_links(history: sqlite3.Connection, links: Path, done: set[str]) -> tuple[list[str], list[str]]:
-    """Return (post IDs to open, in file order; notes about downloads whose files are missing)."""
+def pick_links(history: sqlite3.Connection, lines: list[str], done: set[str]) -> tuple[list[str], list[str]]:
+    """Return (post IDs to open, in the order given; notes about downloads whose files are missing)."""
     chosen: list[str] = []
     notes: list[str] = []
     seen: set[str] = set()
-    for line in links.read_text(encoding="utf-8-sig").split("\n"):
+    for line in lines:
         link = line.strip()
         if link.startswith("#") or urlsplit(link).netloc not in ("instagram.com", "www.instagram.com"):
             continue

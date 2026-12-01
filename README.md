@@ -98,7 +98,7 @@ A picture is saved only if Instagram marks the item as a picture. If it marks an
 
 ## Saved Instagram links
 
-For a long list, such as your Instagram saved posts, use a separate file: `private_data/saved-posts/instagram/links.txt`. It follows the same rules as the links file, but accepts Instagram links only. It uses the same download steps and folders, still without login or cookies. This command doesn't read your saved list or unsave anything.
+For a long list, such as your Instagram saved posts, use a separate file: `private_data/saved-posts/instagram/links.txt`. It follows the same rules as the links file, but accepts Instagram links only, and **links are moved out of it once tried**: it holds the links still waiting. It uses the same download steps and folders, still without login or cookies. This command doesn't read your saved list or unsave anything.
 
 ```bash
 make insta-saved-download               # try 10 links
@@ -115,12 +115,14 @@ Each post is marked in `status.csv` next to the links file:
 | `reason` | The error for a failed post. A restricted post, network problem or site change can all cause one. |
 | `checked_at` | When the mark last changed, in UTC |
 
-- The links file is never changed. The status file is replaced safely after each mark. If the app can't read it, the run stops without changing it. Close it in spreadsheet apps before a run, and don't save over it from one.
+- **Once a link is marked, every line of that post is removed from the links file.** The mark is written first, so a stopped run can leave a link in both files; the next run removes it. Comments, blank lines, invalid links, rate-limited links and untried links stay. Links already marked by an earlier run are moved without a download. Lines are matched by post ID, and the file is replaced safely after each removal.
+- Each post a run downloads is also added to `completed.csv` next to the links file: `post_id`, `link`, `method` (`public`, `logged_in` for [`insta-login-download`](#downloading-while-logged-in), or `unknown` for downloads made before this file existed) and `downloaded_at` in UTC. Rows are only appended. A post downloaded again keeps its first row, and failed or already saved posts get none. `status.csv` still lists downloaded posts too.
+- The status file is replaced safely after each mark. If the app can't read it, the run stops without changing it. Close it in spreadsheet apps before a run, and don't save over it from one.
 - `LIMIT` counts links the app tries to download. Posts already saved don't count, but they're added to the run's description CSV.
-- There's a random 10 to 20 second pause between download attempts.
+- There's a 5 second pause between download attempts, the same as `make download`.
 - The run stops after 5 failures in a row, or when it recognises a rate limit. A rate-limited link isn't marked. The rate limit messages haven't been seen in a real run.
-- Links marked `failed` are skipped until you use `RETRY=1`. Retries try new links first, then the ones that failed longest ago.
-- A post with a missing or zero byte file is downloaded again.
+- Links marked `failed` are taken from the status file. They're skipped until you use `RETRY=1`, or until [`insta-login-download`](#downloading-while-logged-in) tries them with your login. Retries try new links first, then the ones that failed longest ago.
+- A post with a missing or zero byte file is downloaded again once you add its link back to the links file.
 - The command ends with an error if any link failed.
 
 ## Saved posts mode
@@ -160,7 +162,7 @@ If you see `LOG OUT NOT CONFIRMED`, you may still be logged in on Instagram's si
 - After a security check or rate limit, it tries once. It doesn't solve or dismiss a check, or navigate away from a security check page.
 - A crash, forced quit, power loss or lost connection can prevent logout. After a forced quit, Chrome may stay open and logged in: close it yourself.
 
-- `insta-collect` only appends posts that aren't already in the saved links file, comparing post IDs. It reads the file again before adding a link, so a link added during the run isn't repeated. The file isn't locked: two writes at the same instant could still repeat one. It never changes existing lines.
+- `insta-collect` only appends posts that aren't already in the saved links file or its status file, comparing post IDs. **Don't run it while `insta-saved-download` runs:** neither locks the links file, so a link appended during a removal could be lost. It reads the file again before adding a link, so a link added during the run isn't repeated. The file isn't locked: two writes at the same instant could still repeat one. It never changes existing lines.
 - The run stops on a login page, security check or recognised rate-limit message. The message text checks haven't been seen in a real run. The app doesn't hide that the browser is automated.
 - Reaching several scrolls with nothing new doesn't prove every saved post was found.
 
@@ -176,7 +178,7 @@ make insta-login-download LIMIT=1                         # REALLY unsaves: one 
 make insta-login-download FILE=temp/batch.txt LIMIT=all   # every link in another file
 ```
 
-- **Which links:** without `FILE`, those in the saved links file that are marked `failed` and have no complete download. With `FILE`, every Instagram link in it that has no complete download, plus downloaded ones with no finished unsave in the log. Those are only unsaved (`PREVIEW=1` shows them as `unsave only`) and go first. Then come untried links, then failed ones, tried longest ago first. `LIMIT` caps all of them together.
+- **Which links:** without `FILE`, those marked `failed` in `status.csv` that have no complete download. The saved links file isn't read or changed. With `FILE`, every Instagram link in it that has no complete download, plus downloaded ones with no finished unsave in the log. Those are only unsaved (`PREVIEW=1` shows them as `unsave only`) and go first. Then come untried links, then failed ones, tried longest ago first. `LIMIT` caps all of them together.
 - **Each post:** download, then open its page in the same logged-in Chrome and [unsave it](#unsaving) in the same way as `insta-unsave`. A failed download stays saved. A post logged as `unsaved` or `not_saved` isn't opened again.
 - It logs in as described above, then copies the browser's Instagram cookies into `yt-dlp` **in memory only**. They aren't written to a file or printed. It tries to log out when the run ends.
 - There are **20 seconds between a post, including its unsave, and the next download**. The items of one carousel are downloaded together. Posts that only need unsaving use the 10 to 20 second browser waits.
@@ -187,7 +189,7 @@ make insta-login-download FILE=temp/batch.txt LIMIT=all   # every link in anothe
 
 **`make insta-unsave` changes your account.** It opens up to 10 links; set `LIMIT=1`, another number, or `LIMIT=all`. Any non-empty `PREVIEW` value only lists the links, without Chrome or a login. A preview can't tell whether a post is still saved.
 
-**Which links:** those in `private_data/saved-posts/instagram/links.txt`, in file order, where the post has been downloaded, with or without a login, and every recorded file is present and isn't empty. Posts the log shows as `unsaved` or `not_saved` aren't opened again, even if you save one again later. Without `downloads/vault.db`, or with a log line it can't read, it stops before opening Chrome. Your saved posts page isn't visited.
+**Which links:** those in `private_data/saved-posts/instagram/links.txt`, then those in `status.csv` next to it, where downloaded links are moved, in file order, where the post has been downloaded, with or without a login, and every recorded file is present and isn't empty. Posts the log shows as `unsaved` or `not_saved` aren't opened again, even if you save one again later. Without `downloads/vault.db`, or with a log line it can't read, it stops before opening Chrome. Your saved posts page isn't visited.
 
 **For each link,** it opens the post's own page. Only if the page shows that post with exactly one `Remove` bookmark icon, and the files are still present, it logs the attempt, clicks that button once, reloads and looks for `Save`. Nothing else on a post is clicked. Opening, clicking and reloading are 10 to 20 seconds apart: about 45 seconds a post.
 
