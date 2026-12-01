@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := help
-.PHONY: help install download insta-saved-download insta-collect insta-unsave list test
+.PHONY: help install download insta-saved-download insta-login-download insta-collect insta-unsave list test
 
 SAVED := private_data/saved-posts/instagram
 LIMIT ?= 10
@@ -17,6 +17,10 @@ download: ## Download every link in private_data/links.txt
 insta-saved-download: ## Download and mark saved Instagram links (LIMIT=10 or all, RETRY=1)
 	poetry run public-reels download --links $(SAVED)/links.txt --status $(SAVED)/status.csv \
 		--limit "$(LIMIT)" $(if $(filter 1,$(RETRY)),--retry-failed)
+
+insta-login-download: ## LOGS IN, downloads, UNSAVES (LIMIT=10 or all, PREVIEW=1, FILE=links file)
+	poetry run saved-posts instagram download --limit "$(LIMIT)" $(if $(PREVIEW),--preview) \
+		$(if $(FILE),--links "$(FILE)")
 
 insta-collect: ## Log in, add saved post links to the saved links file (SCROLLS=5 or all)
 	poetry run saved-posts instagram collect --scrolls "$(SCROLLS)"

@@ -81,7 +81,7 @@ def saved_record(link: str, store: Store, redo_empty: bool = False) -> dict | No
     return record if present else None
 
 
-def save_post(link: str, store: Store, redo_empty: bool = False) -> tuple[dict, bool]:
+def save_post(link: str, store: Store, redo_empty: bool = False, cookies: tuple | list = ()) -> tuple[dict, bool]:
     """Return (record, downloaded). downloaded is False when every file of the post is already saved."""
     platform, post_id, clean_url = parse_url(link)
     record = saved_record(link, store, redo_empty)
@@ -91,7 +91,7 @@ def save_post(link: str, store: Store, redo_empty: bool = False) -> tuple[dict, 
     work = store.new_work_dir()
     keep_work = False
     try:
-        post = video.download(clean_url, work, allows_pictures(link))
+        post = video.download(clean_url, work, allows_pictures(link), cookies=cookies)
         outputs = []
         duration = None
         # Every item is prepared before anything is saved, so a post is saved completely or not at all.

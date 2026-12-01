@@ -180,7 +180,7 @@ def check_save_flow(folder: Path) -> None:
     originals = video.download, video.probe, pictures.fetch
     state = {"kinds": ["picture"], "numbered": False, "fail_at": None, "text": "one", "calls": []}
 
-    def fake_download(url, work, allow_pictures=False):
+    def fake_download(url, work, allow_pictures=False, **_login):
         state["calls"].append(allow_pictures)
         items = []
         for position, kind in enumerate(state["kinds"], start=1):

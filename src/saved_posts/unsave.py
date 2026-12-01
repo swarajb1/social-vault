@@ -1,7 +1,7 @@
 """Which posts qualify for unsaving, the unsave log, and copying its results into the status file.
 
-A post qualifies if public mode downloaded it and its files are still present. public mode's database is read, never
-written. A change to its downloads or post_files tables must keep this working.
+A post qualifies if it was downloaded and its files are still present. Unsaving only reads the download database,
+which public mode's code writes. A change to its downloads or post_files tables must keep this working.
 """
 
 import json
@@ -78,7 +78,7 @@ def open_history(database: Path) -> sqlite3.Connection:
 
 
 def recorded_files(history: sqlite3.Connection, post_id: str) -> list[str]:
-    """Return the post's files. Empty if public mode never downloaded it."""
+    """Return the post's files. Empty if it was never downloaded."""
     key = (post_id,)
     record = history.execute(
         "SELECT file_path FROM downloads WHERE platform = 'instagram' AND post_id = ?", key

@@ -3,12 +3,15 @@
 import json
 import subprocess
 import sys
+from collections.abc import Sequence
 from dataclasses import dataclass
+from http.cookiejar import Cookie
 from pathlib import Path
 
 import yt_dlp
 
 PUBLIC_ONLY = "Only public posts that open without login are supported."
+SESSION_COOKIE = "sessionid"
 EXTRACTORS = ["instagram", "facebook", "facebook:reel"]
 PICTURE_TYPE, VIDEO_TYPE = 1, 2  # Instagram media_type values
 PICTURE_WARNINGS = ("No video formats found", "Requested format is not available", "There is no video in this post")
@@ -16,6 +19,10 @@ PICTURE_WARNINGS = ("No video formats found", "Requested format is not available
 
 class ReelError(Exception):
     """A failure with a message that can be shown to the user."""
+
+
+class SessionLost(Exception):
+    """yt-dlp dropped the login cookie. It would carry on without a login, so the run must stop."""
 
 
 @dataclass
@@ -61,7 +68,7 @@ def without_cookie_advice(message: str) -> str:
     return f"{reason}." if separator else "yt-dlp could not access this post."
 
 
-def classify(item: dict, media: tuple | None) -> str:
+def classify(item: dict, media: tuple | None, hint: str = f"\n{PUBLIC_ONLY}") -> str:
     """Return "picture" or "video". Fail unless Instagram's own media type agrees with what yt-dlp found.
 
     Without this, a video whose data went missing would look like a picture and only its cover would be saved.
@@ -74,7 +81,7 @@ def classify(item: dict, media: tuple | None) -> str:
     if media[0] == VIDEO_TYPE and has_video:
         return "video"
     if media[0] == VIDEO_TYPE:
-        raise ReelError(f"A video could not be retrieved, so nothing was saved.\n{PUBLIC_ONLY}")
+        raise ReelError(f"A video could not be retrieved, so nothing was saved.{hint}")
     raise ReelError(f"Unsupported or unexpected Instagram media type: {media[0]!r}")
 
 
@@ -117,8 +124,12 @@ def _picture(info: dict, media: tuple) -> Item:
     return Item(picture_url=thumbnails[-1]["url"], size=(width, height))
 
 
-def download(url: str, work: Path, allow_pictures: bool = False) -> Post:
-    """Extract one post without cookies or login. Videos are downloaded into work; pictures are only listed."""
+def download(url: str, work: Path, allow_pictures: bool = False, cookies: Sequence[Cookie] = ()) -> Post:
+    """Extract one post. Videos are downloaded into work; pictures are only listed.
+
+    Without cookies, which is all public mode ever does, there is no login. Cookies stay in memory.
+    """
+    hint = "" if cookies else f"\n{PUBLIC_ONLY}"
     options = {
         "allowed_extractors": EXTRACTORS,
         "outtmpl": {"default": "source_%(id)s.%(ext)s"},
@@ -132,8 +143,14 @@ def download(url: str, work: Path, allow_pictures: bool = False) -> Post:
     }
     try:
         with yt_dlp.YoutubeDL(options) as ydl:
+            for cookie in cookies:
+                ydl.cookiejar.set_cookie(cookie)
             media_types = _watch_media_types(ydl) if allow_pictures else {}
-            info = ydl.extract_info(url, download=False)
+            try:
+                info = ydl.extract_info(url, download=False)
+            finally:  # yt-dlp removes a rejected session and retries logged out, which may succeed or fail
+                if cookies and not any(cookie.name == SESSION_COOKIE for cookie in ydl.cookiejar):
+                    raise SessionLost
             numbered = info.get("_type") in ("playlist", "multi_video")
             if not allow_pictures:
                 if numbered:
@@ -141,19 +158,19 @@ def download(url: str, work: Path, allow_pictures: bool = False) -> Post:
                 return Post(info, [_download_video(ydl, info)], numbered=False)
             entries = list(info.get("entries") or []) if numbered else [info]
             if not entries:
-                raise ReelError(f"No pictures or videos were found.\n{PUBLIC_ONLY}")
+                raise ReelError(f"No pictures or videos were found.{hint}")
             # Check every item before downloading any of them.
             checked = [(entry, media_types.get(entry.get("id"))) for entry in entries]
-            kinds = [classify(entry, media) for entry, media in checked]
+            kinds = [classify(entry, media, hint) for entry, media in checked]
             items = [
                 _picture(entry, media) if kind == "picture" else _download_video(ydl, entry)
                 for kind, (entry, media) in zip(kinds, checked)
             ]
             return Post(info, items, numbered)
-    except ReelError:
+    except (ReelError, SessionLost):
         raise
     except Exception as error:  # third-party boundary: one bad link must not stop the run
-        raise ReelError(f"{without_cookie_advice(str(error))}\n{PUBLIC_ONLY}") from error
+        raise ReelError(f"{without_cookie_advice(str(error))}{hint}") from error
 
 
 def run_tool(command: list[str]) -> str:

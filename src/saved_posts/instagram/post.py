@@ -92,13 +92,14 @@ def unsave_one(browser: Browser, post_id: str, qualifies: Callable[[str], bool],
     return outcome
 
 
-def unsave_posts(
-    browser: Browser, post_ids: list[str], qualifies: Callable[[str], bool], log: UnsaveLog,
-    report: Callable[[str, str], None],
-) -> None:
-    """Work through the links. Stop at the first unconfirmed unsave, or when pages keep looking wrong."""
+def unsaver(
+    browser: Browser, qualifies: Callable[[str], bool], log: UnsaveLog, report: Callable[[str, str], None]
+) -> Callable[[str], None]:
+    """Unsave one post per call. Stop at the first unconfirmed unsave, or when pages keep looking wrong."""
     skipped = 0
-    for post_id in post_ids:
+
+    def unsave(post_id: str) -> None:
+        nonlocal skipped
         result = unsave_one(browser, post_id, qualifies, log)
         report(post_id, result)
         if result == "unconfirmed":
@@ -106,3 +107,15 @@ def unsave_posts(
         skipped = skipped + 1 if result == "skipped" else 0
         if skipped >= MAX_SKIPPED_IN_A_ROW:
             raise StopRun(f"{skipped} posts in a row didn't look as expected. Instagram's page may have changed.")
+
+    return unsave
+
+
+def unsave_posts(
+    browser: Browser, post_ids: list[str], qualifies: Callable[[str], bool], log: UnsaveLog,
+    report: Callable[[str, str], None],
+) -> None:
+    """Work through the links."""
+    unsave = unsaver(browser, qualifies, log, report)
+    for post_id in post_ids:
+        unsave(post_id)

@@ -6,6 +6,7 @@ import shutil
 import sqlite3
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 from public_reels.core import parse_url, read_links, save_post, saved_record
@@ -30,7 +31,7 @@ def _printable(text: str | None) -> str:
     return "".join(c if c.isprintable() else " " for c in text or "")
 
 
-def _load_links(path: Path) -> list[tuple[int, str]] | None:
+def load_links(path: Path) -> list[tuple[int, str]] | None:
     """Check the tools and read the links. Print the problem and return None if either fails."""
     missing = [tool for tool in ("ffmpeg", "ffprobe") if not shutil.which(tool)]
     if missing:
@@ -53,7 +54,7 @@ def _saved_text(record: dict) -> str:
 
 
 def download(links_path: Path = LINKS) -> int:
-    links = _load_links(links_path)
+    links = load_links(links_path)
     if links is None:
         return 1
 
@@ -83,7 +84,7 @@ def download(links_path: Path = LINKS) -> int:
 
 def download_saved(links_path: Path, status_path: Path, limit: int, retry_failed: bool) -> int:
     """Download saved Instagram links and mark each one. limit counts download attempts; 0 means all."""
-    links = _load_links(links_path)
+    links = load_links(links_path)
     if links is None:
         return 1
     try:
@@ -92,13 +93,33 @@ def download_saved(links_path: Path, status_path: Path, limit: int, retry_failed
         print(f"Error: cannot use {status_path.resolve()}: {error}. Nothing was changed.", file=sys.stderr)
         return 1
     try:
-        return _run_saved(links, marks, Store(DOWNLOADS), limit, retry_failed)
+        return run_saved(links, marks, Store(DOWNLOADS), limit, retry_failed)
     except (OSError, sqlite3.Error) as error:
         print(f"Error: the run stopped: {error}", file=sys.stderr)
         return 1
 
 
-def _run_saved(links: list, marks: Marks, store: Store, limit: int, retry_failed: bool) -> int:
+def last_failure(marks: Marks, post_id: str) -> str:
+    """When the post last failed. Empty if it didn't, so untried links sort first."""
+    mark = marks.get(post_id)
+    return mark["checked_at"] if mark and mark["status"] == FAILED else ""
+
+
+def run_saved(
+    links: list,
+    marks: Marks,
+    store: Store,
+    limit: int,
+    retry_failed: bool,
+    fetch: Callable | None = None,
+    pause_seconds: tuple[int, int] = PAUSE_SECONDS,
+    stop_signs: tuple[str, ...] = RATE_LIMIT_SIGNS,
+    max_failures: int = MAX_FAILURES_IN_A_ROW,
+    reason_prefix: str = "",
+    on_available: Callable[[str], None] | None = None,
+) -> int:
+    """The saved links loop. The defaults are public mode's; saved posts mode passes its logged-in ones."""
+    fetch = fetch or save_post
     session = SessionCsv(DOWNLOADS / "sessions")
     invalid = skipped = 0
     seen: set[str] = set()
@@ -135,6 +156,8 @@ def _run_saved(links: list, marks: Marks, store: Store, limit: int, retry_failed
         mark = marks.get(post_id)
         if not mark or (mark["status"], mark["link"]) != (AVAILABLE, link):
             marks.mark(post_id, link, AVAILABLE)
+        if on_available:
+            on_available(post_id)
         return True
 
     failures = downloaded = already = 0
@@ -146,28 +169,24 @@ def _run_saved(links: list, marks: Marks, store: Store, limit: int, retry_failed
             failures += 1
 
     # New links go first, then failed ones tried longest ago, so retries can't get stuck on the same few.
-    def last_failure(entry: tuple[int, str, str]) -> str:
-        mark = marks.get(entry[1])
-        return mark["checked_at"] if mark and mark["status"] == FAILED else ""
-
-    pending.sort(key=last_failure)
+    pending.sort(key=lambda entry: last_failure(marks, entry[1]))
     batch = pending[:limit] if limit else pending
     attempted = in_a_row = 0
     stopped = ""
     for number, post_id, link in batch:
         if attempted:
-            time.sleep(random.uniform(*PAUSE_SECONDS))
+            time.sleep(random.uniform(*pause_seconds))
         attempted += 1
         try:
-            record, _ = save_post(link, store, redo_empty=True)
+            record, _ = fetch(link, store, redo_empty=True)
         except ERRORS as error:
             print(f"Line {number}: failed: {error}", file=sys.stderr, flush=True)
-            if any(sign in str(error) for sign in RATE_LIMIT_SIGNS):
+            if any(sign in str(error) for sign in stop_signs):
                 stopped = "Instagram is limiting requests. That link was not marked. Wait before running again."
                 break
             failures += 1
             in_a_row += 1
-            marks.mark(post_id, link, FAILED, str(error))
+            marks.mark(post_id, link, FAILED, f"{reason_prefix}{error}")
         else:
             print(f"Line {number}: downloaded: {_saved_text(record)}", flush=True)
             if finish(post_id, link, record):
@@ -176,7 +195,7 @@ def _run_saved(links: list, marks: Marks, store: Store, limit: int, retry_failed
             else:
                 failures += 1
                 in_a_row += 1
-        if in_a_row >= MAX_FAILURES_IN_A_ROW:
+        if in_a_row >= max_failures:
             stopped = f"{in_a_row} links failed in a row. Check your connection and the reasons in {marks.path}."
             break
 

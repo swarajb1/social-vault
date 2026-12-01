@@ -4,6 +4,7 @@ They don't open Chrome or Instagram, so they can't show that the real page handl
 """
 
 import contextlib
+import http.cookiejar
 import io
 import json
 import sqlite3
@@ -13,6 +14,8 @@ from urllib.parse import urlsplit
 
 from selenium.webdriver.common.keys import Keys
 
+from public_reels import cli as public_cli
+from public_reels import core, pictures, video
 from public_reels.marks import Marks
 from public_reels.store import Store
 from saved_posts import cli
@@ -696,6 +699,272 @@ def check_history(folder: Path) -> None:
     assert database.read_bytes() == before
 
 
+def cookie_dict(name: str, value: str) -> dict:
+    return {"name": name, "value": value, "domain": ".instagram.com", "path": "/", "secure": True, "expiry": 2**31}
+
+
+def check_session_cookies(folder: Path) -> None:
+    """The real video.download and save_post, with yt-dlp and the picture fetch replaced."""
+    folder.mkdir()
+    state = {"drop_session": False, "jar": [], "events": [], "entries": 3}
+
+    class FakeYoutubeDL:
+        def __init__(self, options):
+            self.cookiejar = http.cookiejar.CookieJar()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return False
+
+        def extract_info(self, url, download):
+            state["jar"] = sorted(c.name for c in self.cookiejar)
+            if state["drop_session"]:
+                self.cookiejar.clear(".instagram.com", "/", "sessionid")
+            entries = [{"id": str(n)} for n in range(state["entries"])]
+            return {"_type": "playlist", "channel": "who", "entries": entries}
+
+    def fake_video(ydl, entry):
+        state["events"].append("video")
+        path = folder / f"source_{entry['id']}.mp4"
+        path.write_text("data")
+        return video.Item(path=path)
+
+    def fake_fetch(url, target, size):
+        state["events"].append("picture")
+        target.write_text("data")
+        return target
+
+    originals = (video.yt_dlp.YoutubeDL, video._watch_media_types, video._download_video, video.classify,
+                 video._picture, video.probe, pictures.fetch)
+    video.yt_dlp.YoutubeDL, video._download_video, video.probe = FakeYoutubeDL, fake_video, lambda _: ("h264", 1.0)
+    video._watch_media_types = lambda ydl: {}
+    video.classify = lambda entry, media, hint="": "video" if entry["id"] == "1" else "picture"
+    video._picture = lambda entry, media: video.Item(picture_url="u", size=(1, 1))
+    pictures.fetch = fake_fetch
+    try:
+        store = Store(folder / "downloads")
+        cookies = [cli.jar_cookie(cookie_dict("sessionid", "secret")), cli.jar_cookie(cookie_dict("csrftoken", "t"))]
+        core.save_post("https://www.instagram.com/p/many/", store, cookies=cookies)
+        assert state["jar"] == ["csrftoken", "sessionid"]
+        assert state["events"] == ["video", "picture", "picture"]  # a carousel goes as one batch
+
+        core.save_post("https://www.instagram.com/p/public/", store)
+        assert state["jar"] == []  # public mode passes no cookies
+
+        state.update(drop_session=True, events=[])
+        try:
+            core.save_post("https://www.instagram.com/p/lost/", store, cookies=cookies)
+        except video.SessionLost:
+            pass
+        else:
+            raise AssertionError("a dropped session was accepted")
+        assert state["events"] == [] and store.get("instagram", "lost") is None
+    finally:
+        (video.yt_dlp.YoutubeDL, video._watch_media_types, video._download_video, video.classify,
+         video._picture, video.probe, pictures.fetch) = originals
+
+
+def check_login_download(folder: Path) -> None:
+    """Download, then unsave. Chrome, the login and the downloader are replaced. History, status and log are real."""
+    folder.mkdir()
+    store_root = folder / "downloads"
+    base = "https://www.instagram.com/p/"
+    links, batch, status = folder / "links.txt", folder / "batch.txt", folder / "status.csv"
+    log_file = folder / "unsave.jsonl"
+    links.write_text(f"{base}old/\n{base}new/\n{base}recent/\n{base}done/\n")
+    status.write_text("post_id,link,status,reason,checked_at\n"
+                      f"recent,{base}recent/,failed,x,2026-02-01\nold,{base}old/,failed,x,2026-01-01\n"
+                      f"done,{base}done/,available,,t\n")
+
+    tried, waits, opened, ends, actions = [], [], [], [], []
+    broken: dict = {}
+    pages: dict = {}  # what a post's page shows, when it isn't simply saved
+    setup = {"sticks": True}
+    session = {"cookies": [cookie_dict("sessionid", "TOPSECRET")]}
+
+    def store_post(store, post_id, link):
+        source = store.new_work_dir() / "x"
+        source.write_text("data")
+        record = {"platform": "instagram", "post_id": post_id, "source_url": link, "account": "a", "caption": "c",
+                  "upload_date": None, "duration": None, "downloaded_at": "t"}
+        return store.save([(source, f"{post_id}.jpg")], record, False)
+
+    def fake_save(link, store, redo_empty=False, cookies=()):
+        record = core.saved_record(link, store, redo_empty)
+        if record:
+            return record, False
+        assert [c.value for c in cookies] == ["TOPSECRET"]
+        post_id = core.parse_url(link)[1]
+        tried.append(post_id)
+        if post_id in broken:
+            raise broken[post_id]
+        actions.append(("fetch", post_id))
+        return store_post(store, post_id, link), True
+
+    class DownloadDriver(PostDriver):
+        def get_cookies(self):
+            return session["cookies"]
+
+        def get(self, url):
+            self.server.setdefault(url.rstrip("/").split("/")[-1], "saved")
+            super().get(url)
+            # By the time a post's page is opened, its files and its mark are written.
+            assert Marks(status).get(self.post)["status"] == "available"
+            assert Store(store_root).get("instagram", self.post)
+
+    @contextlib.contextmanager
+    def fake_chrome():
+        opened.append(True)
+        driver = DownloadDriver(dict(pages), actions, log_file)
+        driver.sticks = setup["sticks"]
+        yield driver
+
+    def end_session(_browser):
+        ends.append(True)
+        return True
+
+    originals = (cli.LINKS, cli.STATUS, cli.UNSAVE_LOG, cli.HISTORY, cli.LOGIN_FILE, cli.chrome, cli.Browser,
+                 cli.save_post, saved.sign_in, saved.end_session, public_cli.DOWNLOADS, public_cli.time.sleep,
+                 public_cli.shutil.which)
+    cli.LINKS, cli.STATUS, cli.UNSAVE_LOG, cli.LOGIN_FILE = links, status, log_file, folder / "no-login.json"
+    cli.HISTORY = store_root / "vault.db"
+    cli.chrome, cli.save_post = fake_chrome, fake_save
+    cli.Browser = lambda driver: Browser(driver, sleep=lambda _: None)
+    saved.sign_in = lambda browser, _credentials: setattr(browser, "login_prompted", False)
+    saved.end_session = end_session
+    public_cli.DOWNLOADS, public_cli.time.sleep = store_root, waits.append
+    public_cli.shutil.which = lambda tool: tool
+
+    def run(path=None, limit=10, preview=False):
+        for seen in (tried, waits, actions, ends):
+            seen.clear()
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
+            code = cli.download(path, limit, preview)
+        assert "TOPSECRET" not in output.getvalue() and "TOPSECRET" not in status.read_text(encoding="utf-8-sig")
+        return code, output.getvalue()
+
+    def write_batch(*ids):
+        batch.write_text("".join(f"{base}{i}/\n" for i in ids))
+
+    def unsave_column(post_id):
+        return (Marks(status).get(post_id) or {}).get("unsave")
+
+    def steps():
+        """Downloads, page opens and clicks, in order."""
+        return [(kind, value.rstrip("/").split("/")[-1]) for kind, value in actions
+                if kind in ("fetch", "open", "click")]
+
+    try:
+        # By default only failed links, the longest ago first. "new" was never tried.
+        before = status.read_bytes()
+        code, text = run(preview=True)
+        assert code == 0 and not opened and status.read_bytes() == before and not log_file.exists()
+        assert text.index(base + "old/") < text.index(base + "recent/") and base + "new/" not in text
+
+        # A failed download stays saved. A good one is downloaded first, then unsaved.
+        broken["old"] = video.ReelError("gone")
+        code, text = run()
+        assert code == 1 and tried == ["old", "recent"] and waits == [20] and ends == [True]
+        assert steps() == [("fetch", "recent"), ("open", "recent"), ("click", "recent")]
+        assert Marks(status).get("old")["reason"] == "Logged in: gone" and unsave_column("old") == ""
+        assert unsave_column("recent") == "unsaved" and "recent: unsaved" in text
+
+        # A failed CSV write means no unsave.
+        broken.clear()
+        write_batch("csv")
+        real_add = public_cli.SessionCsv.add
+
+        def failing_add(self, record):
+            raise OSError("disk full")
+
+        public_cli.SessionCsv.add = failing_add
+        try:
+            code, _ = run(batch)
+        finally:
+            public_cli.SessionCsv.add = real_add
+        assert code == 1 and steps() == [("fetch", "csv")] and Marks(status).get("csv")["status"] == "failed"
+
+        # Downloaded earlier and not yet unsaved: unsaved without another download. LIMIT=1 opens one post.
+        for post_id in ("b1", "b2"):
+            store_post(Store(store_root), post_id, f"{base}{post_id}/")
+        write_batch("b3", "b1", "b2")
+        code, text = run(batch, limit=1, preview=True)
+        assert base + "b1/  (unsave only)" in text and base + "b3/" not in text
+        code, _ = run(batch, limit=1)
+        assert code == 0 and tried == [] and steps() == [("open", "b1"), ("click", "b1")]
+        write_batch("b3", "b1", "b2", "b4")
+        code, _ = run(batch, limit=0)
+        assert code == 0 and tried == ["b3", "b4"] and waits == [20]
+        assert steps() == [("open", "b2"), ("click", "b2"), ("fetch", "b3"), ("open", "b3"), ("click", "b3"),
+                           ("fetch", "b4"), ("open", "b4"), ("click", "b4")]
+        # Later download marks keep the unsave columns.
+        assert [unsave_column(i) for i in ("recent", "b1", "b2", "b3", "b4")] == ["unsaved"] * 5
+
+        # All finished: Chrome stays closed.
+        count = len(opened)
+        code, text = run(batch)
+        assert code == 0 and len(opened) == count and "Chrome wasn't opened" in text
+
+        # A finished post whose file is gone is downloaded again, but not opened to unsave again.
+        Path(Store(store_root).get("instagram", "b4")["files"][0]).unlink()
+        code, _ = run(batch)
+        assert code == 0 and steps() == [("fetch", "b4")]
+
+        # A skipped unsave keeps the download. Three in a row, counted across downloads, stop the run.
+        pages.update(dict.fromkeys(("s1", "s2", "s3", "s4"), "two"))
+        write_batch("s1", "s2", "s3", "s4")
+        code, text = run(batch)
+        assert code == 1 and tried == ["s1", "s2", "s3"] and clicks(actions) == [] and ends == [True]
+        assert "3 posts in a row" in text and Marks(status).get("s1")["status"] == "available"
+
+        # An unconfirmed unsave stops further downloads and still logs out.
+        pages.clear()
+        setup["sticks"] = False
+        write_batch("u1", "u2")
+        code, text = run(batch)
+        assert code == 1 and tried == ["u1"] and ends == [True] and "couldn't be confirmed" in text
+        assert Marks(status).get("u1")["status"] == "available" and unsave_column("u1") == ""
+        setup["sticks"] = True
+
+        # A security check or limit while downloading stops at once. Nothing is marked or unsaved.
+        write_batch("d1", "d2", "d3", "d4", "d5")
+        for sign in ("HTTP Error 401: Unauthorized", "HTTP Error 403: Forbidden", "HTTP Error 429",
+                     "checkpoint_required", "challenge_required"):
+            broken["d1"] = video.ReelError(sign)
+            code, text = run(batch)
+            assert code == 1 and tried == ["d1"] and Marks(status).get("d1") is None and not steps(), sign
+            assert "Stopped" in text
+
+        # A lost session stops the run, still logs out and marks nothing.
+        broken["d1"] = video.SessionLost()
+        code, text = run(batch)
+        assert code == 1 and tried == ["d1"] and ends == [True] and "ended the login session" in text
+        assert Marks(status).get("d1") is None
+
+        # Three download failures in a row stop the run.
+        broken.update({name: video.ReelError("no") for name in ("d1", "d2", "d3")})
+        code, text = run(batch)
+        assert tried == ["d1", "d2", "d3"] and "3 links failed in a row" in text and not steps()
+
+        # No session cookie after login: nothing is requested.
+        session["cookies"] = [cookie_dict("csrftoken", "TOPSECRET")]
+        code, text = run(batch)
+        assert code == 1 and tried == [] and not steps() and "No login session" in text
+
+        # An unreadable unsave log stops the run before Chrome.
+        count = len(opened)
+        log_file.write_text("not json\n")
+        code, text = run(batch)
+        assert code == 1 and len(opened) == count and "line 1" in text
+    finally:
+        (cli.LINKS, cli.STATUS, cli.UNSAVE_LOG, cli.HISTORY, cli.LOGIN_FILE, cli.chrome, cli.Browser,
+         cli.save_post, saved.sign_in, saved.end_session, public_cli.DOWNLOADS, public_cli.time.sleep,
+         public_cli.shutil.which) = originals
+
+
 def check_link_file(folder: Path) -> None:
     path = folder / "saved-links.txt"
     path.write_text("# mine\nhttps://www.instagram.com/reel/a/?igsh=1")  # no final newline
@@ -736,4 +1005,6 @@ if __name__ == "__main__":
         check_link_file(Path(temporary))
         check_unsave_posts(Path(temporary) / "posts")
         check_unsave_command(Path(temporary) / "command")
+        check_session_cookies(Path(temporary) / "items")
+        check_login_download(Path(temporary) / "login-download")
     print("saved posts checks passed")

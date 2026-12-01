@@ -5,9 +5,9 @@ Save social media posts to your own computer. The project is organised into **mo
 | Mode | What it does | Interface |
 |---|---|---|
 | [`public-reels`](src/public_reels/) | Downloads public Instagram pictures, carousels and reels, and Facebook reels | Command line |
-| [`saved-posts`](src/saved_posts/) | Collects your Instagram saved post links, and unsaves posts you've already downloaded. Downloads nothing. | Command line, with Chrome |
+| [`saved-posts`](src/saved_posts/) | Collects your Instagram saved post links, downloads while logged in, and unsaves downloaded posts. | Command line, with Chrome |
 
-> **Public posts only (Facebook: reels only).** The `public-reels` mode doesn't log in or use cookies. Private and restricted posts aren't supported, and neither are public posts that require a login to open. Save only your own posts or posts you have permission to save. Public doesn't mean free to reuse, and platforms may restrict automated downloading in their terms.
+> **Public posts only (Facebook: reels only).** The `public-reels` mode doesn't log in or use cookies; only [`insta-login-download`](#downloading-while-logged-in) downloads with your login. In `public-reels`, private and restricted posts aren't supported, and neither are public posts that require a login to open. Save only your own posts or posts you have permission to save. Public doesn't mean free to reuse, and platforms may restrict automated downloading in their terms.
 
 ## Requirements
 
@@ -60,12 +60,13 @@ Run these from the project root:
 | `make install` | Installs the locked dependencies |
 | `make download` | Downloads every link in `private_data/links.txt` |
 | `make insta-saved-download` | Downloads and marks your [saved Instagram links](#saved-instagram-links) |
+| `make insta-login-download` | [**Logs in**, downloads, then **unsaves**](#downloading-while-logged-in) saved links that failed in public mode, or those in another links file |
 | `make insta-collect` | [Adds your saved post links](#saved-posts-mode) to the saved links file |
 | `make insta-unsave` | [**Unsaves**](#unsaving) posts you've downloaded, link by link. `PREVIEW=1` only lists them. |
 | `make list` | Lists saved posts |
 | `make test` | Runs the offline checks |
 
-The `insta-collect` and `insta-unsave` commands run the `saved-posts` mode. The others run `public-reels`. If you call `poetry run public-reels download` directly, run it from the project root, because the app looks for `private_data/links.txt` and `downloads/` in the current folder.
+The `insta-login-download`, `insta-collect` and `insta-unsave` commands run the `saved-posts` mode. The others run `public-reels`. If you call `poetry run public-reels download` directly, run it from the project root, because the app looks for `private_data/links.txt` and `downloads/` in the current folder.
 
 ## Supported links
 
@@ -163,11 +164,30 @@ If you see `LOG OUT NOT CONFIRMED`, you may still be logged in on Instagram's si
 - The run stops on a login page, security check or recognised rate-limit message. The message text checks haven't been seen in a real run. The app doesn't hide that the browser is automated.
 - Reaching several scrolls with nothing new doesn't prove every saved post was found.
 
+### Downloading while logged in
+
+**This command changes your account: it unsaves each post once it's downloaded.** You don't get a chance to check the files first. "Downloaded" means every recorded file is present and isn't empty, and the history and description CSV were written. It doesn't show that a file plays, or that a carousel has every item in the live post. Saving a post again may not restore its place or collections.
+
+**This sends your logged-in session through `yt-dlp`, which isn't your browser.** Instagram's terms restrict automated collection. It can end the session, ask for a security check, or limit or disable your account. The pauses and stop rules don't remove this risk. Save only posts you have permission to save.
+
+```bash
+make insta-login-download PREVIEW=1                       # list the links; no Chrome, nothing changed
+make insta-login-download LIMIT=1                         # REALLY unsaves: one link marked failed
+make insta-login-download FILE=temp/batch.txt LIMIT=all   # every link in another file
+```
+
+- **Which links:** without `FILE`, those in the saved links file that are marked `failed` and have no complete download. With `FILE`, every Instagram link in it that has no complete download, plus downloaded ones with no finished unsave in the log. Those are only unsaved (`PREVIEW=1` shows them as `unsave only`) and go first. Then come untried links, then failed ones, tried longest ago first. `LIMIT` caps all of them together.
+- **Each post:** download, then open its page in the same logged-in Chrome and [unsave it](#unsaving) in the same way as `insta-unsave`. A failed download stays saved. A post logged as `unsaved` or `not_saved` isn't opened again.
+- It logs in as described above, then copies the browser's Instagram cookies into `yt-dlp` **in memory only**. They aren't written to a file or printed. It tries to log out when the run ends.
+- There are **20 seconds between a post, including its unsave, and the next download**. The items of one carousel are downloaded together. Posts that only need unsaving use the 10 to 20 second browser waits.
+- Files, `vault.db`, `status.csv` and the session CSV work as in public mode. A failure's reason starts with `Logged in:`. The unsave columns are updated when the run starts and ends; during the run, `unsave_log.jsonl` records progress. If you unsave a restricted post and later lose access to it, you may not get it back. **Don't run this and another download or unsave command at the same time.**
+- **It stops** if `yt-dlp` drops the session cookie, on HTTP 401, 403 or 429, on a message containing `checkpoint` or `challenge` or a recognised rate limit, or after 3 failures in a row. It also stops if an unsave can't be confirmed, or 3 unsaves in a row are skipped. A link that stops a download isn't marked, except by the 3 failures rule. It doesn't restart itself. A security check that `yt-dlp` reports another way counts as an ordinary failure.
+
 ### Unsaving
 
 **`make insta-unsave` changes your account.** It opens up to 10 links; set `LIMIT=1`, another number, or `LIMIT=all`. Any non-empty `PREVIEW` value only lists the links, without Chrome or a login. A preview can't tell whether a post is still saved.
 
-**Which links:** those in `private_data/saved-posts/instagram/links.txt`, in file order, where public mode has downloaded the post and every recorded file is present and isn't empty. Posts the log shows as `unsaved` or `not_saved` aren't opened again, even if you save one again later. Without `downloads/vault.db`, or with a log line it can't read, it stops before opening Chrome. Your saved posts page isn't visited.
+**Which links:** those in `private_data/saved-posts/instagram/links.txt`, in file order, where the post has been downloaded, with or without a login, and every recorded file is present and isn't empty. Posts the log shows as `unsaved` or `not_saved` aren't opened again, even if you save one again later. Without `downloads/vault.db`, or with a log line it can't read, it stops before opening Chrome. Your saved posts page isn't visited.
 
 **For each link,** it opens the post's own page. Only if the page shows that post with exactly one `Remove` bookmark icon, and the files are still present, it logs the attempt, clicks that button once, reloads and looks for `Save`. Nothing else on a post is clicked. Opening, clicking and reloading are 10 to 20 seconds apart: about 45 seconds a post.
 
@@ -276,7 +296,7 @@ src/public_reels/
   store.py             files, SQLite and session CSV
   marks.py             status file for saved links
 src/saved_posts/
-  cli.py               collect and unsave commands
+  cli.py               collect, download and unsave commands
   unsave.py            which posts qualify, and the unsave log
   instagram/
     browser.py         temporary Chrome profile, waits and stop checks
@@ -307,6 +327,7 @@ Modes don't get separate download folders automatically. Before adding one, deci
 - Saved posts mode has been tested offline, with real Chrome on a local page and in one Selenium check on real Instagram. That check collected links twice and moved through three posts. It didn't read the whole saved list. One real preview read 126 posts up to the scroll limit and found 5 that would be unsaved. You confirmed that the results looked right and the run didn't change your saved list.
 - Link-by-link unsaving has passed offline checks and real Chrome on local copies of post pages. On real Instagram, one run with `LIMIT=1` logged in automatically, unsaved one post, saw `Save` after a reload and logged out. You checked it afterwards and it was unsaved. A later recheck hasn't been reported. A following run with `LIMIT=5` reported all five unsaved after reloads, logged out and updated the status file; you said the result looked good. `LIMIT=all` hasn't been tried. One earlier unsave through Chrome MCP, in the window over the saved grid, left the grid after a reload, but later runs listed that post as saved again. Why is unknown.
 - Logout has been tested offline and with real Chrome against a local copy of the menu, including `Ctrl-C` and a closed terminal signal. The menu steps were checked once on real Instagram through Chrome MCP. The Selenium logout worked on real Instagram after one normal finish. `Ctrl-C` hasn't been tried there. A second `Ctrl-C` has only been tested offline. Automatic login failed in its one full real run, because the `Log in` click was blocked; login was finished by hand. The cause wasn't reproduced. The app now presses Enter instead. Enter and the 30 second wait showed no login error in two real unsave runs. **Opening the saved page after that wait, as `insta-collect` now does, hasn't run with a real login.** They passed offline checks and real Chrome on a local copy of the form. On Instagram's public login page, with Chrome offline and made-up details, Enter submitted the form once.
+- `insta-login-download` has downloaded reels on real Instagram without unsaving, before the unsave step was added. **Downloading followed by unsaving has only passed offline checks.**
 - The command line works. A local web page, planned for `127.0.0.1:5003`, isn't built yet.
 - Real downloads have been tested with one single picture, carousels of 5 and 13 pictures, one Instagram reel and one Facebook reel.
 - **A real carousel that mixes pictures and videos hasn't been tested.** It was only simulated by joining the data of a real picture and a real reel.
