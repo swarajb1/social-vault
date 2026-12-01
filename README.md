@@ -236,7 +236,7 @@ downloads/
 ### File names
 
 ```text
-username__datetime__postid.jpg          single picture
+username__datetime__postid.jpg          single picture (.webp if sent as WebP)
 username__datetime__postid.mp4          single video
 username__datetime__postid__01.jpg      carousel, item 1
 username__datetime__postid__02.mp4      carousel, item 2
@@ -251,7 +251,7 @@ A post is saved completely or not at all. If any item fails, none of its files a
 
 ### Picture checks
 
-Pictures must be JPEG, at most 30 MB, and come over `https` from Instagram's or Facebook's image servers without a redirect. Each one must decode and match the original size Instagram reports, so a crop or thumbnail is rejected. An Ultra HDR picture also holds a smaller gain map image; that is allowed, and the file is saved unchanged.
+Pictures must be JPEG or WebP, at most 30 MB, and come over `https` from Instagram's or Facebook's image servers without a redirect. Each one is saved exactly as sent, as `.jpg` or `.webp`, never converted. It must decode and match the original size Instagram reports, so a crop or thumbnail is rejected. An Ultra HDR JPEG also holds a smaller gain map image; that is allowed. A WebP must be a single still picture, so an animated one is rejected.
 
 ### Session CSV
 

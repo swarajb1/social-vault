@@ -11,6 +11,10 @@ from public_reels.video import ReelError, run_tool
 
 HOSTS = (".cdninstagram.com", ".fbcdn.net")
 MAX_BYTES = 30_000_000
+TYPES = {  # content type: (leading bytes check, ffprobe codec, extension). Saved as sent, never converted.
+    "image/jpeg": (lambda body: body.startswith(b"\xff\xd8\xff"), "mjpeg", ".jpg"),
+    "image/webp": (lambda body: body[:4] == b"RIFF" and body[8:12] == b"WEBP", "webp", ".webp"),
+}
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -28,8 +32,8 @@ def check_url(url: str) -> None:
         raise ReelError("Picture rejected: unexpected image address.")
 
 
-def verify(path: Path, size: tuple[int, int]) -> None:
-    """Require a fully decodable JPEG at the post's original size, so crops and thumbnails fail.
+def verify(path: Path, size: tuple[int, int], codec: str = "mjpeg") -> None:
+    """Require a fully decodable picture of this codec at the post's original size, so crops and thumbnails fail.
 
     An Ultra HDR JPEG also holds a smaller gain map image after the picture. It is allowed and kept in the file.
     """
@@ -37,9 +41,12 @@ def verify(path: Path, size: tuple[int, int]) -> None:
     streams = json.loads(run_tool([*command, str(path)])).get("streams", [])
     found = [(s.get("codec_name"), s.get("width"), s.get("height")) for s in streams]
     main, *extra = found or [None]
-    smaller = all(kind == "mjpeg" and (width or 0) < size[0] and (height or 0) < size[1] for kind, width, height in extra)
-    if main != ("mjpeg", *size) or not smaller:
-        raise ReelError(f"Picture rejected: expected a {size[0]}x{size[1]} JPEG, got {found}.")
+    gain_maps = codec == "mjpeg" and all(
+        kind == "mjpeg" and (width or 0) < size[0] and (height or 0) < size[1] for kind, width, height in extra
+    )
+    if main != (codec, *size) or (extra and not gain_maps):
+        name = "JPEG" if codec == "mjpeg" else "WebP"
+        raise ReelError(f"Picture rejected: expected a {size[0]}x{size[1]} {name}, got {found}.")
     decode = ["ffmpeg", "-v", "error", "-xerror", "-i", str(path), "-f", "null", "-"]
     result = subprocess.run(decode, capture_output=True, text=True, errors="replace")
     if result.returncode != 0 or result.stderr:
@@ -47,6 +54,7 @@ def verify(path: Path, size: tuple[int, int]) -> None:
 
 
 def fetch(url: str, target: Path, size: tuple[int, int], open_url=_OPENER.open) -> Path:
+    """Save the picture at target, with the extension of its type. Return the saved path."""
     check_url(url)
     try:
         with open_url(url, timeout=60) as response:
@@ -58,8 +66,10 @@ def fetch(url: str, target: Path, size: tuple[int, int], open_url=_OPENER.open) 
         raise ReelError(f"Picture download failed: {type(error).__name__} {status}".rstrip()) from error
     if len(body) > MAX_BYTES:
         raise ReelError("Picture rejected: larger than 30 MB.")
-    if content_type != "image/jpeg" or not body.startswith(b"\xff\xd8\xff"):
-        raise ReelError("Unsupported: only JPEG pictures can be saved.")
+    matches, codec, extension = TYPES.get(content_type, (lambda _body: False, "", ""))
+    if not matches(body):
+        raise ReelError("Unsupported: only JPEG or WebP pictures can be saved.")
+    target = target.with_suffix(extension)
     target.write_bytes(body)
-    verify(target, size)
+    verify(target, size, codec)
     return target

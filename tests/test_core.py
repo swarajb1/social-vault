@@ -1,5 +1,6 @@
 """Offline checks. Run from the project root: make test"""
 
+import base64
 import contextlib
 import csv
 import io
@@ -158,8 +159,16 @@ def check_picture_fetch(folder: Path) -> None:
 
     assert fetch(jpeg).read_bytes() == jpeg
     fails(lambda: fetch(jpeg, size=(64, 64)), "expected a 64x64")
-    fails(lambda: fetch(jpeg, content_type="image/png"), "only JPEG")
-    fails(lambda: fetch(b"<html>"), "only JPEG")
+    fails(lambda: fetch(jpeg, content_type="image/png"), "only JPEG or WebP")
+    fails(lambda: fetch(b"<html>"), "only JPEG or WebP")
+
+    # WebP is saved as sent, with its own extension. The content type and the data must agree.
+    webp = base64.b64decode("UklGRhoAAABXRUJQVlA4TA0AAAAvAAAAEAcQERGIiP4HAA==")  # 1x1, lossless
+    saved = fetch(webp, size=(1, 1), content_type="image/webp")
+    assert saved.suffix == ".webp" and saved.read_bytes() == webp
+    fails(lambda: fetch(webp, size=(1, 1)), "only JPEG or WebP")
+    fails(lambda: fetch(jpeg, content_type="image/webp"), "only JPEG or WebP")
+    fails(lambda: fetch(webp, size=(2, 2), content_type="image/webp"), "expected a 2x2 WebP")
     fails(lambda: fetch(jpeg[: len(jpeg) // 2]))
     fails(lambda: fetch(b"\xff\xd8\xff" + b"0" * pictures.MAX_BYTES), "30 MB")
 
@@ -196,7 +205,7 @@ def check_picture_fetch(folder: Path) -> None:
 def check_save_flow(folder: Path) -> None:
     """The real flow and storage, with extraction and fetching replaced."""
     originals = video.download, video.probe, pictures.fetch
-    state = {"kinds": ["picture"], "numbered": False, "fail_at": None, "text": "one", "calls": []}
+    state = {"kinds": ["picture"], "numbered": False, "fail_at": (), "text": "one", "calls": []}
 
     def fake_download(url, work, allow_pictures=False, **_login):
         state["calls"].append(allow_pictures)
@@ -207,12 +216,13 @@ def check_save_flow(folder: Path) -> None:
                 path.write_text(state["text"])
                 items.append(Item(path=path))
             else:
-                items.append(Item(picture_url=str(position), size=(1, 1)))
+                items.append(Item(picture_url=str(position), size=(1, 1), other_urls=(f"{position}b",)))
         return Post({"channel": "who", "timestamp": 0, "description": "cap"}, items, state["numbered"])
 
     def fake_fetch(url, target, size):
-        if url == state["fail_at"]:
+        if url in state["fail_at"]:
             raise ReelError("simulated")
+        target = target.with_suffix(".webp" if url == "3" else ".jpg")  # like the real one: the type's extension
         target.write_text(state["text"])
         return target
 
@@ -224,14 +234,19 @@ def check_save_flow(folder: Path) -> None:
         assert single["upload_date"] == "19700101" and single["duration"] is None
 
         link = "https://www.instagram.com/p/many/"
-        state.update(kinds=["picture", "video", "picture"], numbered=True, fail_at="3")
+        state.update(kinds=["picture", "video", "picture"], numbered=True, fail_at=("3", "3b"))
         fails(lambda: save_post(link, store), "Item 3 of 3: simulated")
         assert store.get("instagram", "many") is None and not list((folder / "downloads").rglob("*many*"))
 
-        state.update(fail_at=None)
+        state.update(fail_at=("1",))  # the first address is rejected; the other one is used
+        many, _ = save_post(link, store)
+        assert len(many["files"]) == 3
+        Path(many["files"][0]).unlink()  # downloaded again below
+
+        state.update(fail_at=())
         many, _ = save_post(link, store)
         names = [Path(f).name.split("__", 2)[2] for f in many["files"]]
-        assert names == ["many__01.jpg", "many__02.mp4", "many__03.jpg"] and many["duration"] is None
+        assert names == ["many__01.jpg", "many__02.mp4", "many__03.webp"] and many["duration"] is None
         assert store.get("instagram", "many")["files"] == many["files"]
         assert save_post(link, store)[1] is False
 

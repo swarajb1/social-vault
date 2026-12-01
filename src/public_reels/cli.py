@@ -304,7 +304,7 @@ def show_list() -> int:
         files = record["files"]
         if len(files) > 1:
             kind = f"{len(files)} files"
-        elif files[0].endswith(".jpg"):
+        elif files[0].endswith((".jpg", ".webp")):
             kind = "picture"
         else:
             kind = "duration unknown" if record["duration"] is None else f"{record['duration']:.1f}s"

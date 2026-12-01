@@ -735,6 +735,7 @@ def check_session_cookies(folder: Path) -> None:
 
     def fake_fetch(url, target, size):
         state["events"].append("picture")
+        target = target.with_suffix(".jpg")
         target.write_text("data")
         return target
 

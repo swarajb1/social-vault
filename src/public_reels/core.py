@@ -100,8 +100,15 @@ def save_post(link: str, store: Store, redo_empty: bool = False, cookies: tuple 
             label = f"Item {position} of {len(post.items)}: " if post.numbered else ""
             try:
                 if item.path is None:
-                    path = pictures.fetch(item.picture_url, work / f"picture_{position}.jpg", item.size)
-                    outputs.append((path, f"{stem}.jpg"))
+                    for url in (item.picture_url, *item.other_urls):
+                        try:
+                            path = pictures.fetch(url, work / f"picture_{position}", item.size)
+                            break
+                        except video.ReelError as error:
+                            rejected = error
+                    else:
+                        raise rejected
+                    outputs.append((path, f"{stem}{path.suffix}"))
                     continue
                 path = item.path
                 codec, seconds = video.probe(path)

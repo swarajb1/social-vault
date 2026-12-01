@@ -32,6 +32,7 @@ class Item:
     path: Path | None = None
     picture_url: str | None = None
     size: tuple[int, int] | None = None
+    other_urls: tuple[str, ...] = ()  # tried in order if picture_url isn't the full picture
 
 
 @dataclass
@@ -120,8 +121,11 @@ def _picture(info: dict, media: tuple) -> Item:
     width, height = media[1], media[2]
     if not thumbnails or not width or not height:
         raise ReelError("The picture's address or original size is missing. Nothing was saved.")
-    # The last link was the full picture in testing. pictures.verify() rejects it if it is not.
-    return Item(picture_url=thumbnails[-1]["url"], size=(width, height))
+    # The last link was the full picture in testing; for some WebP posts it is a 750px copy and the first is full size.
+    # pictures.verify() rejects any that isn't the original size.
+    # ponytail: only the last and the first are tried. Try every link if another post needs it.
+    first, last = thumbnails[0]["url"], thumbnails[-1]["url"]
+    return Item(picture_url=last, size=(width, height), other_urls=(first,) if first != last else ())
 
 
 def download(url: str, work: Path, allow_pictures: bool = False, cookies: Sequence[Cookie] = ()) -> Post:
