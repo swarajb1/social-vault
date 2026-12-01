@@ -320,10 +320,11 @@ def check_automatic_login(folder: Path) -> None:
     assert result == SAVED_URL and not asked
     assert driver.typed == {"name": SECRET_NAME, "password": SECRET_PASSWORD}
     assert kinds(log) == ["open", "type name", "type password", "press enter", "open"]
-    # 10 to 20 seconds between the first actions. After Enter, exactly 30 seconds in total before the saved page.
+    # 5 to 9 seconds between the first actions. After Enter, exactly 30 seconds in total before the saved page.
     positions = [n for n, (kind, _) in enumerate(log) if kind != "wait"]
     gaps = [sum(value for _, value in log[a + 1 : b]) for a, b in zip(positions, positions[1:])]
-    assert all(10 <= gap <= 20 for gap in gaps[:3]) and gaps[3] == login.LOGIN_WAIT_SECONDS == 30
+    assert all(5 <= gap <= 9 for gap in gaps[:3]) and gaps[3] == login.LOGIN_WAIT_SECONDS == 30
+    assert login.LOGIN_PAUSE_SECONDS == (5, 9)
 
     # Wrong password or two-factor: one attempt, 30 seconds, then stop without opening the saved page.
     result, driver, log, asked = run(accepts=False)
@@ -472,10 +473,11 @@ def check_unsave_posts(folder: Path) -> None:
     done = [kind for kind, value in actions if kind != "wait"]
     assert done == ["open", "click", "reload"] * 2
     assert [value for kind, value in actions if kind == "open"] == [post.POST_URL.format(i) for i in "ab"]
-    # 10 to 20 seconds between every two actions; the 2 second waits only read the page.
+    # 10 to 14 seconds between every two actions; the 2 second waits only read the page.
     positions = [n for n, (kind, _) in enumerate(actions) if kind != "wait"]
     for first, second in zip(positions, positions[1:]):
-        assert sum(1 for _, value in actions[first + 1 : second] if 10 <= value <= 20) == 1
+        assert sum(1 for _, value in actions[first + 1 : second] if 10 <= value <= 14) == 1
+        assert not any(14 < value for _, value in actions[first + 1 : second])
 
     # Already not saved: nothing clicked.
     message, _, actions, results, _ = unsave_run(folder, {"a": "not_saved"})

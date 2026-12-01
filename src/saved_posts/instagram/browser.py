@@ -41,6 +41,7 @@ class Browser:
         self._sleep = sleep
         self._has_acted = False
         self.login_prompted = False  # from here on, every handled exit tries to log out
+        self.pause_seconds = PAUSE_SECONDS  # (low, high) random wait between actions
 
     def pause(self, seconds: float) -> None:
         """Wait before reading the page again. This isn't an action."""
@@ -51,9 +52,9 @@ class Browser:
         self._has_acted = False
 
     def act(self, action: Callable):
-        """Every action on the page goes through here, so consecutive actions are 10 to 20 seconds apart."""
+        """Every action on the page goes through here, so consecutive actions are pause_seconds apart."""
         if self._has_acted:
-            self._sleep(random.uniform(*PAUSE_SECONDS))
+            self._sleep(random.uniform(*self.pause_seconds))
         self._has_acted = True
         return action()
 

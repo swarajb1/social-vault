@@ -13,6 +13,7 @@ from saved_posts.instagram.browser import BLOCKED_PATHS, BLOCKED_TEXT, PAGE_STAT
 USERNAME_FIELD = 'form input[name="email"]'
 PASSWORD_FIELD = 'form input[name="pass"]'
 LOGIN_WAIT_SECONDS = 30  # in total, from sending the form to opening the saved page
+LOGIN_PAUSE_SECONDS = (5, 9)  # random wait between the login form steps, average 7
 HAS_SITE_MENU = """return !!document.querySelector('svg[aria-label="Settings"], svg[aria-label="Home"]');"""
 
 
@@ -71,9 +72,13 @@ def submit(browser: Browser, credentials: Credentials) -> None:
         # The address and field are checked after the wait, immediately before typing.
         browser.act(lambda: _only_visible(driver, selector).send_keys(keys))
 
-    step(USERNAME_FIELD, credentials.username)
-    step(PASSWORD_FIELD, credentials.password)
-    step(PASSWORD_FIELD, Keys.ENTER)
+    previous, browser.pause_seconds = browser.pause_seconds, LOGIN_PAUSE_SECONDS
+    try:
+        step(USERNAME_FIELD, credentials.username)
+        step(PASSWORD_FIELD, credentials.password)
+        step(PASSWORD_FIELD, Keys.ENTER)
+    finally:
+        browser.pause_seconds = previous
 
 
 def wait_after_login(browser: Browser) -> None:
