@@ -1,0 +1,255 @@
+"""Command line entry point. Paths are relative to the folder the command runs in."""
+
+import argparse
+import random
+import shutil
+import sqlite3
+import sys
+import time
+from pathlib import Path
+
+from public_reels.core import parse_url, read_links, save_post, saved_record
+from public_reels.marks import AVAILABLE, FAILED, Marks
+from public_reels.store import SessionCsv, Store
+from public_reels.video import ReelError
+
+LINKS = Path("private_data/links.txt")
+DOWNLOADS = Path("downloads")
+SCOPE = "Public posts only (Facebook: reels only)"
+ERRORS = (ValueError, ReelError, OSError, sqlite3.Error)
+
+# For saved links, where the list can be long.
+DEFAULT_LIMIT = 10
+PAUSE_SECONDS = (10, 20)
+MAX_FAILURES_IN_A_ROW = 5
+RATE_LIMIT_SIGNS = ("exceeded the rate-limit", "HTTP Error 429", "HTTPError 429")
+
+
+def _printable(text: str | None) -> str:
+    """Make platform text safe for the terminal: one line, no control characters."""
+    return "".join(c if c.isprintable() else " " for c in text or "")
+
+
+def _load_links(path: Path) -> list[tuple[int, str]] | None:
+    """Check the tools and read the links. Print the problem and return None if either fails."""
+    missing = [tool for tool in ("ffmpeg", "ffprobe") if not shutil.which(tool)]
+    if missing:
+        print(f"Error: {' and '.join(missing)} not found. Install with: brew install ffmpeg", file=sys.stderr)
+        return None
+    try:
+        links = read_links(path)
+    except (OSError, UnicodeError) as error:
+        print(f"Error: cannot read {path.resolve()}: {error}", file=sys.stderr)
+        return None
+    if not links:
+        print(f"Error: no links in {path.resolve()}", file=sys.stderr)
+        return None
+    return links
+
+
+def _saved_text(record: dict) -> str:
+    files = record["files"]
+    return files[0] if len(files) == 1 else f"{len(files)} files in {Path(files[0]).parent}"
+
+
+def download(links_path: Path = LINKS) -> int:
+    links = _load_links(links_path)
+    if links is None:
+        return 1
+
+    store = Store(DOWNLOADS)
+    session = SessionCsv(DOWNLOADS / "sessions")
+    failures = 0
+    for number, link in links:
+        try:
+            record, downloaded = save_post(link, store)
+        except ERRORS as error:
+            failures += 1
+            print(f"Line {number}: failed: {error}", file=sys.stderr)
+            continue
+        print(f"Line {number}: {'downloaded' if downloaded else 'already saved'}: {_saved_text(record)}", flush=True)
+        try:
+            session.add(record)
+        except OSError as error:
+            failures += 1
+            print(f"Line {number}: the post is saved, but the CSV write failed: {error}", file=sys.stderr)
+
+    if session.created:
+        print(f"Session CSV: {session.path}")
+    if failures:
+        print(f"{failures} of {len(links)} links had errors.", file=sys.stderr)
+    return 1 if failures else 0
+
+
+def download_saved(links_path: Path, status_path: Path, limit: int, retry_failed: bool) -> int:
+    """Download saved Instagram links and mark each one. limit counts download attempts; 0 means all."""
+    links = _load_links(links_path)
+    if links is None:
+        return 1
+    try:
+        marks = Marks(status_path)
+    except (OSError, ValueError) as error:
+        print(f"Error: cannot use {status_path.resolve()}: {error}. Nothing was changed.", file=sys.stderr)
+        return 1
+    try:
+        return _run_saved(links, marks, Store(DOWNLOADS), limit, retry_failed)
+    except (OSError, sqlite3.Error) as error:
+        print(f"Error: the run stopped: {error}", file=sys.stderr)
+        return 1
+
+
+def _run_saved(links: list, marks: Marks, store: Store, limit: int, retry_failed: bool) -> int:
+    session = SessionCsv(DOWNLOADS / "sessions")
+    invalid = skipped = 0
+    seen: set[str] = set()
+    saved: list[tuple[int, str, str, dict]] = []
+    pending: list[tuple[int, str, str]] = []
+    for number, link in links:
+        try:
+            platform, post_id, _ = parse_url(link)
+            if platform != "instagram":
+                raise ValueError("Unsupported URL: this file is for Instagram links only")
+        except ValueError as error:
+            invalid += 1
+            print(f"Line {number}: failed: {error}", file=sys.stderr)
+            continue
+        if post_id in seen:
+            continue
+        seen.add(post_id)
+        record = saved_record(link, store, redo_empty=True)
+        if record:
+            saved.append((number, post_id, link, record))
+        elif (marks.get(post_id) or {}).get("status") == FAILED and not retry_failed:
+            skipped += 1
+        else:
+            pending.append((number, post_id, link))
+
+    def finish(post_id: str, link: str, record: dict) -> bool:
+        """A post is available only once its description CSV row is also written."""
+        try:
+            session.add(record)
+        except OSError as error:
+            marks.mark(post_id, link, FAILED, f"The post is saved, but the CSV write failed: {error}")
+            print(f"{post_id}: the post is saved, but the CSV write failed: {error}", file=sys.stderr)
+            return False
+        mark = marks.get(post_id)
+        if not mark or (mark["status"], mark["link"]) != (AVAILABLE, link):
+            marks.mark(post_id, link, AVAILABLE)
+        return True
+
+    failures = downloaded = already = 0
+    for number, post_id, link, record in saved:  # no network, so no pause and no limit
+        print(f"Line {number}: already saved: {_saved_text(record)}", flush=True)
+        if finish(post_id, link, record):
+            already += 1
+        else:
+            failures += 1
+
+    # New links go first, then failed ones tried longest ago, so retries can't get stuck on the same few.
+    def last_failure(entry: tuple[int, str, str]) -> str:
+        mark = marks.get(entry[1])
+        return mark["checked_at"] if mark and mark["status"] == FAILED else ""
+
+    pending.sort(key=last_failure)
+    batch = pending[:limit] if limit else pending
+    attempted = in_a_row = 0
+    stopped = ""
+    for number, post_id, link in batch:
+        if attempted:
+            time.sleep(random.uniform(*PAUSE_SECONDS))
+        attempted += 1
+        try:
+            record, _ = save_post(link, store, redo_empty=True)
+        except ERRORS as error:
+            print(f"Line {number}: failed: {error}", file=sys.stderr, flush=True)
+            if any(sign in str(error) for sign in RATE_LIMIT_SIGNS):
+                stopped = "Instagram is limiting requests. That link was not marked. Wait before running again."
+                break
+            failures += 1
+            in_a_row += 1
+            marks.mark(post_id, link, FAILED, str(error))
+        else:
+            print(f"Line {number}: downloaded: {_saved_text(record)}", flush=True)
+            if finish(post_id, link, record):
+                downloaded += 1
+                in_a_row = 0
+            else:
+                failures += 1
+                in_a_row += 1
+        if in_a_row >= MAX_FAILURES_IN_A_ROW:
+            stopped = f"{in_a_row} links failed in a row. Check your connection and the reasons in {marks.path}."
+            break
+
+    if session.created:
+        print(f"Session CSV: {session.path}")
+    print(f"Status file: {marks.path}")
+    print(f"Downloaded {downloaded}, already saved {already}, failed {failures}, invalid lines {invalid}.")
+    if skipped:
+        print(f"Skipped {skipped} marked failed earlier. Use RETRY=1 to try them again.")
+    # A rate limited link was not marked, so it is still waiting.
+    waiting = len(pending) - attempted + (1 if stopped.startswith("Instagram") else 0)
+    if waiting:
+        print(f"{waiting} not tried yet or still to retry. Run again to continue.")
+    if stopped:
+        print(f"Stopped: {stopped}", file=sys.stderr)
+    return 1 if failures or invalid or stopped else 0
+
+
+def _limit(text: str) -> int:
+    if text == "all":
+        return 0
+    if text.isascii() and text.isdigit() and int(text) > 0:
+        return int(text)
+    raise argparse.ArgumentTypeError("use a number above zero, or all")
+
+
+def show_list() -> int:
+    records = Store(DOWNLOADS).all()
+    if not records:
+        print("No saved posts.")
+        return 0
+    for record in records:
+        files = record["files"]
+        if len(files) > 1:
+            kind = f"{len(files)} files"
+        elif files[0].endswith(".jpg"):
+            kind = "picture"
+        else:
+            kind = "duration unknown" if record["duration"] is None else f"{record['duration']:.1f}s"
+        caption = _printable(record["caption"])
+        print(f"{record['platform']} | {_printable(record['account'])} | posted {record['upload_date']} | {kind}")
+        more = f" (+{len(files) - 1} more)" if len(files) > 1 else ""
+        print(f"  {files[0]}{more}")
+        print(f"  {caption[:80]}{'...' if len(caption) > 80 else ''}")
+    return 0
+
+
+def main() -> None:
+    description = f"Instagram and Facebook downloader. {SCOPE}."
+    parser = argparse.ArgumentParser(prog="public-reels", description=description)
+    commands = parser.add_subparsers(dest="command", required=True)
+    downloading = commands.add_parser(
+        "download",
+        help=f"download every link in {LINKS}",
+        description=f"Download every link in {LINKS}, or in another file. {SCOPE}.",
+    )
+    downloading.add_argument("--links", type=Path, help=f"links file to read instead of {LINKS}")
+    downloading.add_argument("--status", type=Path, help="mark each Instagram link in this file (saved links)")
+    downloading.add_argument("--limit", type=_limit, help=f"with --status: links to try, or all ({DEFAULT_LIMIT})")
+    downloading.add_argument("--retry-failed", action="store_true", help="with --status: try failed links again")
+    commands.add_parser("list", help="list saved posts", description=f"List saved posts. {SCOPE}.")
+    arguments = parser.parse_args()
+    if arguments.command == "list":
+        sys.exit(show_list())
+    if arguments.status is None:
+        if arguments.limit is not None or arguments.retry_failed:
+            parser.error("--limit and --retry-failed need --status")
+        sys.exit(download(arguments.links or LINKS))
+    if arguments.links is None:
+        parser.error("--status needs --links")
+    limit = DEFAULT_LIMIT if arguments.limit is None else arguments.limit
+    sys.exit(download_saved(arguments.links, arguments.status, limit, arguments.retry_failed))
+
+
+if __name__ == "__main__":
+    main()
