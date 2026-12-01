@@ -10,7 +10,7 @@ from public_reels.core import read_links, save_reel
 from public_reels.store import SessionCsv, Store
 from public_reels.video import ReelError
 
-LINKS = Path("private_data/links.txt")
+LINKS = Path("../private_data/links.txt")
 DOWNLOADS = Path("downloads")
 
 

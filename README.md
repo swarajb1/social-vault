@@ -1,6 +1,6 @@
 # social-vault
 
-Save social media posts to your own computer. The project is organised into **modes**. Each mode has its own folder, links and downloads, and all modes share one Poetry setup.
+Save social media posts to your own computer. The project is organised into **modes**. Each mode has its own folder for code and downloads. All modes share one Poetry setup, one `Makefile`, one `.gitignore` and the `private_data/` folder at the project root.
 
 | Mode | What it does | Interface |
 |---|---|---|
@@ -26,8 +26,8 @@ Save social media posts to your own computer. The project is organised into **mo
 2. Create the links file:
 
    ```bash
-   mkdir -p public-reels/private_data
-   touch public-reels/private_data/links.txt
+   mkdir -p private_data
+   touch private_data/links.txt
    ```
 
 3. Add one reel link per line. Replace these placeholders with real links:
@@ -43,7 +43,7 @@ Save social media posts to your own computer. The project is organised into **mo
 4. Download them:
 
    ```bash
-   make -C public-reels download
+   make download
    ```
 
 ## Commands
@@ -52,13 +52,13 @@ Run these from the project root:
 
 | Command | What it does |
 |---|---|
-| `make -C public-reels` | Shows the available commands |
-| `make -C public-reels install` | Installs the locked dependencies |
-| `make -C public-reels download` | Downloads every link in `links.txt` |
-| `make -C public-reels list` | Lists saved reels |
-| `make -C public-reels test` | Runs the offline checks |
+| `make` | Shows the available commands |
+| `make install` | Installs the locked dependencies |
+| `make download` | Downloads every link in `private_data/links.txt` |
+| `make list` | Lists saved reels |
+| `make test` | Runs the offline checks |
 
-Inside `public-reels/`, you can drop `-C public-reels`. If you call `poetry run public-reels download` directly, run it from that folder, because the app looks for `private_data/` and `downloads/` in the current folder.
+These commands currently run the `public-reels` mode. If you call `poetry run public-reels download` directly, run it from `public-reels/`, because the app looks for `../private_data/links.txt` and `downloads/` relative to the current folder.
 
 ## Supported links
 
@@ -113,7 +113,7 @@ The app converts VP9 video to H.264, which fixed a playback problem with a test 
 
 ## Private data
 
-Git ignores `private_data/`, `downloads/` and `temp/`. This doesn't encrypt them. Your links and the captions are stored as plain text on your computer.
+The root `.gitignore` excludes `private_data/`, `downloads/` and `temp/`. This doesn't encrypt them. Your links and the captions are stored as plain text on your computer.
 
 ## Troubleshooting
 
@@ -130,10 +130,12 @@ Git ignores `private_data/`, `downloads/` and `temp/`. This doesn't encrypt them
 ## Development
 
 ```text
+.gitignore             shared ignore rules
+Makefile               commands
 pyproject.toml         shared Poetry project
 poetry.lock
+private_data/          your links, not in Git
 public-reels/
-  Makefile
   src/public_reels/
     cli.py             commands
     core.py            link checks, file names and download flow
@@ -145,17 +147,17 @@ public-reels/
 The offline checks cover link parsing, file names, links file reading, CSV output and error message cleanup. They don't download anything:
 
 ```bash
-make -C public-reels test
+make test
 ```
 
 ### Adding a mode
 
-1. Create a folder for the mode with its own code, `Makefile` and `.gitignore`.
+1. Create a folder for the mode with its own code. Add its commands to the root `Makefile` under their own names, and check that the root `.gitignore` covers its generated files.
 2. In the root `pyproject.toml`, add its entry under `packages`, its command under `[project.scripts]` and any new dependencies.
 3. Run `poetry lock`, then `poetry install`.
 4. Test every mode if a shared dependency changed.
 
-Modes keep their code and data separate. Give each web app its own port if they need to run at the same time.
+Modes keep their code and downloads separate. If a mode needs links, give it its own file in `private_data/`. Give each web app its own port if they need to run at the same time.
 
 ## Status and limitations
 

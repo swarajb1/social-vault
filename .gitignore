@@ -1,1 +1,4 @@
 temp/
+private_data/
+downloads/
+__pycache__/

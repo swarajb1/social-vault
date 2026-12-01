@@ -8,10 +8,10 @@ install: ## Install dependencies with Poetry
 	poetry install
 
 download: ## Download every link in private_data/links.txt
-	poetry run public-reels download
+	cd public-reels && poetry run public-reels download
 
 list: ## List saved reels
-	poetry run public-reels list
+	cd public-reels && poetry run public-reels list
 
 test: ## Run the offline checks
-	poetry run python tests/test_core.py
+	cd public-reels && poetry run python tests/test_core.py
