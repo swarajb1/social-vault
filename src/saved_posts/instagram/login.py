@@ -6,13 +6,13 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from selenium.webdriver.common.by import By
+from selenium.webdriver.common.keys import Keys
 
 from saved_posts.instagram.browser import BLOCKED_PATHS, BLOCKED_TEXT, PAGE_STATE, Browser, StopRun
 
 USERNAME_FIELD = 'form input[name="email"]'
 PASSWORD_FIELD = 'form input[name="pass"]'
-LOG_IN_BUTTON = 'form [role="button"][aria-label="Log in"]'
-RESULT_READS = 15  # two seconds apart
+LOGIN_WAIT_SECONDS = 30  # in total, from sending the form to opening the saved page
 HAS_SITE_MENU = """return !!document.querySelector('svg[aria-label="Settings"], svg[aria-label="Home"]');"""
 
 
@@ -52,7 +52,8 @@ def _only_visible(driver, selector: str):
     return found[0]
 
 
-def _logged_in(driver) -> bool:
+def logged_in(driver) -> bool:
+    """True only if the page shows a login: the site menu, or the offer to save the login."""
     parts = urlsplit(driver.current_url)
     if parts.netloc != "www.instagram.com" or parts.path.startswith(BLOCKED_PATHS):
         return False
@@ -62,27 +63,27 @@ def _logged_in(driver) -> bool:
     return parts.path.startswith("/accounts/onetap") or driver.execute_script(HAS_SITE_MENU)
 
 
-def submit(browser: Browser, credentials: Credentials) -> bool:
-    """Fill in and send the form once. Return True if Instagram then shows you as logged in."""
+def submit(browser: Browser, credentials: Credentials) -> None:
+    """Fill in and send the form once, with the Enter key. A click on the button was once blocked."""
     driver = browser.driver
 
-    def step(selector: str, action) -> None:
-        # The address and element are checked after the wait, immediately before typing or clicking.
-        browser.act(lambda: action(_only_visible(driver, selector)))
+    def step(selector: str, keys: str) -> None:
+        # The address and field are checked after the wait, immediately before typing.
+        browser.act(lambda: _only_visible(driver, selector).send_keys(keys))
 
-    step(USERNAME_FIELD, lambda element: element.send_keys(credentials.username))
-    step(PASSWORD_FIELD, lambda element: element.send_keys(credentials.password))
-    step(LOG_IN_BUTTON, lambda element: element.click())
-    for _ in range(RESULT_READS):
+    step(USERNAME_FIELD, credentials.username)
+    step(PASSWORD_FIELD, credentials.password)
+    step(PASSWORD_FIELD, Keys.ENTER)
+
+
+def wait_after_login(browser: Browser) -> None:
+    """Wait LOGIN_WAIT_SECONDS in total. A rate limit or security message ends the wait at once."""
+    for _ in range(LOGIN_WAIT_SECONDS // 2):
         browser.pause(2)
         try:
-            text = driver.execute_script(PAGE_STATE)["text"]
-            if any(message in text for message in BLOCKED_TEXT):
-                raise StopRun("Instagram is showing a rate limit or security message.")
-            if _logged_in(driver):
-                return True
-        except StopRun:
-            raise
+            text = browser.driver.execute_script(PAGE_STATE)["text"]
         except Exception:  # reading fails while the page is changing
             continue
-    return False
+        if any(message in text for message in BLOCKED_TEXT):
+            raise StopRun("Instagram is showing a rate limit or security message.")
+    browser.waited()

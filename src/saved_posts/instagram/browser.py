@@ -22,9 +22,12 @@ BLOCKED_PATHS = ("/accounts/login", "/accounts/suspended", "/challenge", "/check
 # These messages haven't been seen in a real run. The page checks above don't depend on them.
 BLOCKED_TEXT = ("try again later", "please wait a few minutes before you try again", "suspicious activity")
 
+# With arguments[0] true, only pop-ups are searched, not the whole page.
 PAGE_STATE = """
+const parts = arguments[0] ? [...document.querySelectorAll('[role="dialog"], [role="alert"]')]
+    : [document.body].filter(Boolean);
 return {password: !!document.querySelector('input[type="password"]'),
-        text: (document.body ? document.body.innerText : '').slice(0, 20000).toLowerCase()};
+        text: parts.map((el) => el.innerText).join(' ').slice(0, 20000).toLowerCase()};
 """
 
 
@@ -43,6 +46,10 @@ class Browser:
         """Wait before reading the page again. This isn't an action."""
         self._sleep(seconds)
 
+    def waited(self) -> None:
+        """A longer wait has just passed, so the next action doesn't add its own."""
+        self._has_acted = False
+
     def act(self, action: Callable):
         """Every action on the page goes through here, so consecutive actions are 10 to 20 seconds apart."""
         if self._has_acted:
@@ -53,10 +60,10 @@ class Browser:
     def open(self, url: str) -> None:
         self.act(lambda: self.driver.get(url))
 
-    def check_page(self, expected_path: str | None = None) -> None:
+    def check_page(self, expected_path: str | None = None, dialogs_only: bool = False) -> None:
         """Stop on a login page, security check or rate limit. With expected_path, also stop on another page."""
         path = urlsplit(self.driver.current_url).path
-        state = self.driver.execute_script(PAGE_STATE)
+        state = self.driver.execute_script(PAGE_STATE, dialogs_only)
         if path.startswith(BLOCKED_PATHS) or state["password"]:
             raise StopRun("Instagram is showing a login or security page.")
         if any(message in state["text"] for message in BLOCKED_TEXT):

@@ -21,9 +21,8 @@ insta-saved-download: ## Download and mark saved Instagram links (LIMIT=10 or al
 insta-collect: ## Log in, add saved post links to the saved links file (SCROLLS=5 or all)
 	poetry run saved-posts instagram collect --scrolls "$(SCROLLS)"
 
-insta-unsave: ## Log in, preview what could be unsaved; clicks nothing (SCROLLS=5 or all)
-	$(if $(APPLY),$(error Unsaving is not built yet. Run without APPLY to preview))
-	poetry run saved-posts instagram unsave --scrolls "$(SCROLLS)"
+insta-unsave: ## UNSAVES downloaded posts, link by link (LIMIT=10 or all, PREVIEW=1 only lists)
+	poetry run saved-posts instagram unsave --limit "$(LIMIT)" $(if $(PREVIEW),--preview)
 
 list: ## List saved posts
 	poetry run public-reels list

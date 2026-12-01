@@ -5,7 +5,7 @@ Save social media posts to your own computer. The project is organised into **mo
 | Mode | What it does | Interface |
 |---|---|---|
 | [`public-reels`](src/public_reels/) | Downloads public Instagram pictures, carousels and reels, and Facebook reels | Command line |
-| [`saved-posts`](src/saved_posts/) | Collects your Instagram saved post links and previews which could be unsaved. Downloads and unsaves nothing. | Command line, with Chrome |
+| [`saved-posts`](src/saved_posts/) | Collects your Instagram saved post links, and unsaves posts you've already downloaded. Downloads nothing. | Command line, with Chrome |
 
 > **Public posts only (Facebook: reels only).** The `public-reels` mode doesn't log in or use cookies. Private and restricted posts aren't supported, and neither are public posts that require a login to open. Save only your own posts or posts you have permission to save. Public doesn't mean free to reuse, and platforms may restrict automated downloading in their terms.
 
@@ -61,7 +61,7 @@ Run these from the project root:
 | `make download` | Downloads every link in `private_data/links.txt` |
 | `make insta-saved-download` | Downloads and marks your [saved Instagram links](#saved-instagram-links) |
 | `make insta-collect` | [Adds your saved post links](#saved-posts-mode) to the saved links file |
-| `make insta-unsave` | [Previews](#saved-posts-mode) which saved posts could be unsaved. Clicks nothing. |
+| `make insta-unsave` | [**Unsaves**](#unsaving) posts you've downloaded, link by link. `PREVIEW=1` only lists them. |
 | `make list` | Lists saved posts |
 | `make test` | Runs the offline checks |
 
@@ -128,7 +128,8 @@ Each post is marked in `status.csv` next to the links file:
 
 ```bash
 make insta-collect                  # add saved post links to the saved links file
-make insta-unsave                   # preview only
+make insta-unsave PREVIEW=1         # list what would be opened; no Chrome
+make insta-unsave LIMIT=1           # REALLY unsaves: opens one link
 make insta-collect SCROLLS=all      # read the whole list; the default is 5 scrolls
 ```
 
@@ -136,8 +137,9 @@ Run these in a terminal. Google Chrome is required. Selenium may download the ma
 
 1. Chrome opens with a new temporary profile, so **every run logs in again**. The profile is deleted when the run ends. If the app or Chrome crashes, deletion isn't guaranteed.
 
-   - **With a login file** at `zz_saved/logins/insta.json`, the app fills in Instagram's form once. It types only on the `www.instagram.com` login page, and doesn't print or log your login details. If login doesn't finish, for example because of two-factor, a security check or a wrong password, it doesn't try again: you finish in the window and press Enter. A recognised rate-limit message stops the run.
-   - **Without the file**, you log in yourself, then press Enter in the terminal.
+   - **With a login file** at `zz_saved/logins/insta.json`, the app fills in Instagram's form once and presses Enter. It types only on the `www.instagram.com` login page, and doesn't print or log your login details. It never tries a second time.
+   - **Without the file**, you log in yourself.
+   - **Then it waits 30 seconds in total** and carries on: `insta-collect` opens your saved page, `insta-unsave` opens the first link. The 30 seconds start when the app presses Enter, when its attempt fails, or, without a login file, when the login page opens. If you aren't logged in by then, it stops, tries to log out and reports an error. A recognised rate-limit message stops it sooner. 30 seconds may be too short for a two-factor code or for typing your login yourself: run it again if so.
 
    The file looks like this:
 
@@ -146,8 +148,8 @@ Run these in a terminal. Google Chrome is required. Selenium may download the ma
    ```
 
    **Your password is stored as plain text in that file.** The root `.gitignore` excludes `zz_saved/`, but ignoring isn't encryption. Limit the file to your own account with `chmod 600 zz_saved/logins/insta.json`. Delete it to go back to logging in yourself. Automatic login may be more likely to trigger Instagram's security checks.
-2. The app opens your All posts saved page. Its address is kept in `private_data/saved-posts/instagram/saved_url.txt`. If that file is missing, open the page yourself before pressing Enter.
-3. It scrolls the list and reads posts before each scroll, because the page removes posts that move out of view. There's a random 10 to 20 second wait between actions.
+2. For `insta-collect` only: the saved page's address is kept in `private_data/saved-posts/instagram/saved_url.txt`. **If that file is missing, there's no 30 second limit:** log in, open your All posts saved page yourself, then press Enter in the terminal.
+3. `insta-collect` scrolls the list and reads posts before each scroll, because the page removes posts that move out of view. There's a random 10 to 20 second wait between actions, apart from the 30 second wait after login.
 4. **It tries to log out before Chrome closes**, after success, an error, a stop check, `Ctrl-C`, a normal stop signal or a closed terminal. This takes about half a minute or longer. Press `Ctrl-C` again to skip it.
 
 If you see `LOG OUT NOT CONFIRMED`, you may still be logged in on Instagram's side. End that session from another Instagram login, in the list of places where you're logged in. The command exits with an error.
@@ -157,10 +159,44 @@ If you see `LOG OUT NOT CONFIRMED`, you may still be logged in on Instagram's si
 - After a security check or rate limit, it tries once. It doesn't solve or dismiss a check, or navigate away from a security check page.
 - A crash, forced quit, power loss or lost connection can prevent logout. After a forced quit, Chrome may stay open and logged in: close it yourself.
 
-- `insta-collect` only appends posts that aren't already in the saved links file. It never changes existing lines.
-- `insta-unsave` is a preview. A post would qualify only if public mode has downloaded it and every recorded file is present and isn't empty. Without `downloads/vault.db`, it stops before opening Chrome. **Unsaving isn't built yet**, and `APPLY=1` is refused.
+- `insta-collect` only appends posts that aren't already in the saved links file, comparing post IDs. It reads the file again before adding a link, so a link added during the run isn't repeated. The file isn't locked: two writes at the same instant could still repeat one. It never changes existing lines.
 - The run stops on a login page, security check or recognised rate-limit message. The message text checks haven't been seen in a real run. The app doesn't hide that the browser is automated.
 - Reaching several scrolls with nothing new doesn't prove every saved post was found.
+
+### Unsaving
+
+**`make insta-unsave` changes your account.** It opens up to 10 links; set `LIMIT=1`, another number, or `LIMIT=all`. Any non-empty `PREVIEW` value only lists the links, without Chrome or a login. A preview can't tell whether a post is still saved.
+
+**Which links:** those in `private_data/saved-posts/instagram/links.txt`, in file order, where public mode has downloaded the post and every recorded file is present and isn't empty. Posts the log shows as `unsaved` or `not_saved` aren't opened again, even if you save one again later. Without `downloads/vault.db`, or with a log line it can't read, it stops before opening Chrome. Your saved posts page isn't visited.
+
+**For each link,** it opens the post's own page. Only if the page shows that post with exactly one `Remove` bookmark icon, and the files are still present, it logs the attempt, clicks that button once, reloads and looks for `Save`. Nothing else on a post is clicked. Opening, clicking and reloading are 10 to 20 seconds apart: about 45 seconds a post.
+
+Results go to `private_data/saved-posts/instagram/unsave_log.jsonl`, one line each:
+
+| Result | Meaning |
+|---|---|
+| `attempt` | About to click. Written to disk before the click. |
+| `unsaved` | The reloaded page showed `Save`. |
+| `not_saved` | It already showed `Save`. Nothing was clicked. |
+| `skipped` | The page didn't clearly show this post as saved or not saved. Three in a row stop the run. |
+| `unconfirmed` | The unsave couldn't be confirmed. **The run stops.** Check that post yourself. A later run opens it again. |
+
+**Downloaded and unsaved in one place:** `private_data/saved-posts/instagram/status.csv`, the saved links status file, has two more columns, copied from the log:
+
+| `status` | `unsave` | `unsave_at` | Meaning |
+|---|---|---|---|
+| `available` | `unsaved` | time | Downloaded, then unsaved by the app |
+| `available` | `not_saved` | time | Downloaded; was already not saved |
+| `available` | blank | blank | Downloaded; no finished unsave recorded |
+| `failed` | blank | blank | Download failed |
+
+They're updated when an unsave run starts and ends, including a stopped run. If a run is killed, the next one fills them in. A downloaded post without a row gets one; a post never downloaded doesn't. The download command keeps these columns. A file the app doesn't understand stops the run before Chrome opens. `PREVIEW=1` changes nothing. **Don't run the download and unsave commands at the same time:** both rewrite this file, and it isn't locked.
+
+- "Downloaded" means the recorded files are present. It doesn't show that they open or play, or that a carousel download has every item in the live post.
+- Saving a post again may not restore its place or collections.
+- A reload showing `Save` may not prove the unsave will last: check your first one again later.
+- Pages must be in English. While the bookmark button is showing, rate-limit words are looked for only in pop-ups, so captions don't stop the run.
+- **Test with `LIMIT=1` first,** check that post on your phone, then try 5 before `all`. The code doesn't enforce this.
 
 ## Output
 
@@ -240,11 +276,12 @@ src/public_reels/
   store.py             files, SQLite and session CSV
   marks.py             status file for saved links
 src/saved_posts/
-  cli.py               collect and preview commands
-  unsave.py            download history and file checks
+  cli.py               collect and unsave commands
+  unsave.py            which posts qualify, and the unsave log
   instagram/
     browser.py         temporary Chrome profile, waits and stop checks
     login.py           automatic login from your login file
+    post.py            unsaving on a post's own page
     saved.py           login wait, reading saved links and logout
 tests/test_core.py     public mode offline checks
 tests/test_saved_posts.py  saved posts offline checks
@@ -268,7 +305,8 @@ Modes don't get separate download folders automatically. Before adding one, deci
 ## Status and limitations
 
 - Saved posts mode has been tested offline, with real Chrome on a local page and in one Selenium check on real Instagram. That check collected links twice and moved through three posts. It didn't read the whole saved list. One real preview read 126 posts up to the scroll limit and found 5 that would be unsaved. You confirmed that the results looked right and the run didn't change your saved list.
-- Logout has been tested offline and with real Chrome against a local copy of the menu, including `Ctrl-C` and a closed terminal signal. The menu steps were checked once on real Instagram through Chrome MCP. The Selenium logout worked on real Instagram after one normal finish. `Ctrl-C` hasn't been tried there. A second `Ctrl-C` has only been tested offline. Automatic login failed in its one full real run, because the `Log in` click was blocked; login was finished by hand.
+- Link-by-link unsaving has passed offline checks and real Chrome on local copies of post pages. On real Instagram, one run with `LIMIT=1` logged in automatically, unsaved one post, saw `Save` after a reload and logged out. You checked it afterwards and it was unsaved. A later recheck hasn't been reported. A following run with `LIMIT=5` reported all five unsaved after reloads, logged out and updated the status file; you said the result looked good. `LIMIT=all` hasn't been tried. One earlier unsave through Chrome MCP, in the window over the saved grid, left the grid after a reload, but later runs listed that post as saved again. Why is unknown.
+- Logout has been tested offline and with real Chrome against a local copy of the menu, including `Ctrl-C` and a closed terminal signal. The menu steps were checked once on real Instagram through Chrome MCP. The Selenium logout worked on real Instagram after one normal finish. `Ctrl-C` hasn't been tried there. A second `Ctrl-C` has only been tested offline. Automatic login failed in its one full real run, because the `Log in` click was blocked; login was finished by hand. The cause wasn't reproduced. The app now presses Enter instead. Enter and the 30 second wait showed no login error in two real unsave runs. **Opening the saved page after that wait, as `insta-collect` now does, hasn't run with a real login.** They passed offline checks and real Chrome on a local copy of the form. On Instagram's public login page, with Chrome offline and made-up details, Enter submitted the form once.
 - The command line works. A local web page, planned for `127.0.0.1:5003`, isn't built yet.
 - Real downloads have been tested with one single picture, carousels of 5 and 13 pictures, one Instagram reel and one Facebook reel.
 - **A real carousel that mixes pictures and videos hasn't been tested.** It was only simulated by joining the data of a real picture and a real reel.

@@ -265,7 +265,30 @@ def check_marks(folder: Path) -> None:
     assert [p.name for p in path.parent.iterdir()] == ["status.csv"]
 
     # A file the app doesn't understand is refused and left alone.
+    # A file from before the unsave columns is accepted and gains them at the next write.
+    path.write_text("post_id,link,status,reason,checked_at\nold,u,available,,t\n")
+    older = Marks(path)
+    assert older.get("old")["unsave"] == ""
+    assert older.set_unsaves([("old", "unsaved", "T1"), ("new", "not_saved", "T2")]) == 2
+    assert older.set_unsaves([("old", "unsaved", "T1")]) == 0  # nothing to rewrite
+    assert path.read_text(encoding="utf-8-sig").startswith("post_id,link,status,reason,checked_at,unsave,unsave_at")
+    reread = Marks(path)
+    assert (reread.get("old")["checked_at"], reread.get("old")["unsave"], reread.get("old")["unsave_at"]) == (
+        "t", "unsaved", "T1")
+    assert reread.get("new")["status"] == "available" and reread.get("new")["link"].endswith("/p/new/")
+    # A later download mark keeps them.
+    reread.mark("old", "https://www.instagram.com/p/old/", "available")
+    assert Marks(path).get("old")["unsave"] == "unsaved" and Marks(path).get("old")["unsave_at"] == "T1"
+
     good_header = "post_id,link,status,reason,checked_at\n"
+    new_header = "post_id,link,status,reason,checked_at,unsave,unsave_at\n"
+    path.write_text(new_header + "a,b,available,,,maybe,\n")
+    try:
+        Marks(path)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("accepted an unknown unsave value")
     for bad in ("something,else\n1,2\n", good_header + "a,b,maybe,,\n", good_header + "a,b\n",
                 good_header + 'a,b,failed,"unclosed,\n', ""):
         path.write_text(bad)

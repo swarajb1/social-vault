@@ -55,18 +55,39 @@ def post_id(link: str) -> str | None:
     return match[1] if match else None
 
 
-def _log_in_automatically(browser: Browser, credentials: login.Credentials) -> bool:
-    """One attempt. Return False if you need to finish in the window."""
+def _log_in_automatically(browser: Browser, credentials: login.Credentials) -> None:
+    """One attempt, never repeated."""
     print("Logging in automatically. There are 10 to 20 seconds between actions.", flush=True)
     try:
-        if login.submit(browser, credentials):
-            return True
+        login.submit(browser, credentials)
     except StopRun:
         raise
     except Exception as error:  # only the type is shown: a message could repeat what was typed
-        print(f"Automatic login failed: {type(error).__name__}.", flush=True)
-    print("Automatic login didn't finish. It won't be tried again.", flush=True)
-    return False
+        print(f"Automatic login failed: {type(error).__name__}. It won't be tried again.", flush=True)
+
+
+def _start_login(browser: Browser, credentials: login.Credentials | None) -> None:
+    browser.open(LOGIN_URL)
+    browser.login_prompted = True
+    if credentials is not None:
+        _log_in_automatically(browser, credentials)
+
+
+def _finish_login(browser: Browser, credentials: login.Credentials | None) -> None:
+    """Wait 30 seconds in total, then stop unless the page shows you're logged in."""
+    seconds = login.LOGIN_WAIT_SECONDS
+    extra = "" if credentials else " Log in in the Chrome window now."
+    print(f"Continuing in {seconds} seconds.{extra}", flush=True)
+    login.wait_after_login(browser)
+    browser.check_page()
+    if not login.logged_in(browser.driver):
+        raise StopRun(f"You weren't logged in after {seconds} seconds.")
+
+
+def sign_in(browser: Browser, credentials: login.Credentials | None = None) -> None:
+    """Log in without opening any particular page afterwards."""
+    _start_login(browser, credentials)
+    _finish_login(browser, credentials)
 
 
 def log_in(
@@ -77,13 +98,9 @@ def log_in(
 ) -> str:
     """Log in with your login file if there is one, otherwise you do. Return the saved posts address, opened."""
     remembered = valid_saved_url(url_file.read_text(encoding="utf-8")) if url_file.is_file() else None
-    browser.open(LOGIN_URL)
-    browser.login_prompted = True
-    automatic = credentials is not None and _log_in_automatically(browser, credentials)
+    _start_login(browser, credentials)
     if remembered:
-        if not automatic:
-            ask("Log in in the Chrome window, including any two-factor step, then press Enter here. ")
-        browser.check_page()
+        _finish_login(browser, credentials)
         browser.open(remembered)
         return remembered
     prompt = "Log in in the Chrome window, open Saved, then All posts, and press Enter here. "

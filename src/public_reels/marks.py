@@ -1,4 +1,7 @@
-"""The status file: what happened to each saved link. The marks are for you; vault.db is the download history."""
+"""The status file: what happened to each saved link. The marks are for you; vault.db is the download history.
+
+The unsave columns are filled by saved posts mode from its own log.
+"""
 
 import csv
 import os
@@ -8,8 +11,11 @@ from pathlib import Path
 
 from public_reels.store import csv_safe
 
-HEADER = ["post_id", "link", "status", "reason", "checked_at"]
+DOWNLOAD_COLUMNS = ["post_id", "link", "status", "reason", "checked_at"]  # all that older files have
+UNSAVE_COLUMNS = ["unsave", "unsave_at"]
+HEADER = DOWNLOAD_COLUMNS + UNSAVE_COLUMNS
 AVAILABLE, FAILED = "available", "failed"
+UNSAVE_VALUES = ("", "unsaved", "not_saved")
 
 
 class Marks:
@@ -24,10 +30,14 @@ class Marks:
         try:
             with path.open(newline="", encoding="utf-8-sig") as file:
                 reader = csv.DictReader(file, strict=True)
-                if reader.fieldnames != HEADER:
+                if reader.fieldnames not in (HEADER, DOWNLOAD_COLUMNS):
                     raise ValueError(f"expected the columns {', '.join(HEADER)}")
                 for row in reader:
-                    if None in row or None in row.values() or row["status"] not in (AVAILABLE, FAILED):
+                    complete = None not in row and None not in row.values()
+                    if not complete or row["status"] not in (AVAILABLE, FAILED):
+                        raise ValueError(f"line {reader.line_num} is not a valid row")
+                    row = {**dict.fromkeys(UNSAVE_COLUMNS, ""), **row}
+                    if row["unsave"] not in UNSAVE_VALUES:
                         raise ValueError(f"line {reader.line_num} is not a valid row")
                     self.rows[row["post_id"]] = row
         except csv.Error as error:
@@ -37,14 +47,34 @@ class Marks:
         return self.rows.get(post_id)
 
     def mark(self, post_id: str, link: str, status: str, reason: str = "") -> None:
+        old = self.rows.get(post_id, {})
         self.rows[post_id] = {
             "post_id": post_id,
             "link": link,
             "status": status,
             "reason": csv_safe(" ".join(reason.split())),
             "checked_at": datetime.now(timezone.utc).isoformat(),
+            **{column: old.get(column, "") for column in UNSAVE_COLUMNS},
         }
         self._write()
+
+    def set_unsaves(self, results: list[tuple[str, str, str]]) -> int:
+        """Record (post ID, "unsaved" or "not_saved", time) for downloaded posts. Return how many rows changed."""
+        changed = 0
+        for post_id, result, when in results:
+            row = self.rows.get(post_id)
+            if row and (row["status"], row["unsave"], row["unsave_at"]) == (AVAILABLE, result, when):
+                continue
+            if not row or row["status"] != AVAILABLE:  # downloaded, though this file didn't say so yet
+                link = row["link"] if row else f"https://www.instagram.com/p/{post_id}/"
+                row = {"post_id": post_id, "link": link, "status": AVAILABLE, "reason": "",
+                       "checked_at": datetime.now(timezone.utc).isoformat()}
+                self.rows[post_id] = row
+            row.update(unsave=result, unsave_at=csv_safe(when))
+            changed += 1
+        if changed:
+            self._write()
+        return changed
 
     def _write(self) -> None:
         """Write a complete new file, then swap it in, so an interruption never leaves half a file."""
