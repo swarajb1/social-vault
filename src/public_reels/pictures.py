@@ -29,11 +29,16 @@ def check_url(url: str) -> None:
 
 
 def verify(path: Path, size: tuple[int, int]) -> None:
-    """Require a fully decodable JPEG at the post's original size, so crops and thumbnails fail."""
+    """Require a fully decodable JPEG at the post's original size, so crops and thumbnails fail.
+
+    An Ultra HDR JPEG also holds a smaller gain map image after the picture. It is allowed and kept in the file.
+    """
     command = ["ffprobe", "-v", "error", "-show_entries", "stream=codec_name,width,height", "-of", "json"]
     streams = json.loads(run_tool([*command, str(path)])).get("streams", [])
     found = [(s.get("codec_name"), s.get("width"), s.get("height")) for s in streams]
-    if found != [("mjpeg", *size)]:
+    main, *extra = found or [None]
+    smaller = all(kind == "mjpeg" and (width or 0) < size[0] and (height or 0) < size[1] for kind, width, height in extra)
+    if main != ("mjpeg", *size) or not smaller:
         raise ReelError(f"Picture rejected: expected a {size[0]}x{size[1]} JPEG, got {found}.")
     decode = ["ffmpeg", "-v", "error", "-xerror", "-i", str(path), "-f", "null", "-"]
     result = subprocess.run(decode, capture_output=True, text=True, errors="replace")

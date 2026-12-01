@@ -251,7 +251,7 @@ A post is saved completely or not at all. If any item fails, none of its files a
 
 ### Picture checks
 
-Pictures must be JPEG, at most 30 MB, and come over `https` from Instagram's or Facebook's image servers without a redirect. Each one must decode and match the original size Instagram reports, so a crop or thumbnail is rejected.
+Pictures must be JPEG, at most 30 MB, and come over `https` from Instagram's or Facebook's image servers without a redirect. Each one must decode and match the original size Instagram reports, so a crop or thumbnail is rejected. An Ultra HDR picture also holds a smaller gain map image; that is allowed, and the file is saved unchanged.
 
 ### Session CSV
 

@@ -3,6 +3,7 @@
 import contextlib
 import csv
 import io
+import json
 import sqlite3
 import subprocess
 import tempfile
@@ -161,6 +162,23 @@ def check_picture_fetch(folder: Path) -> None:
     fails(lambda: fetch(b"<html>"), "only JPEG")
     fails(lambda: fetch(jpeg[: len(jpeg) // 2]))
     fails(lambda: fetch(b"\xff\xd8\xff" + b"0" * pictures.MAX_BYTES), "30 MB")
+
+    # An Ultra HDR JPEG's smaller gain map is allowed after the picture; a larger or other extra image is not.
+    real_tool = pictures.run_tool
+
+    def probe_as(*extra):
+        streams = [{"codec_name": "mjpeg", "width": 64, "height": 80}]
+        streams += [{"codec_name": kind, "width": w, "height": h} for kind, w, h in extra]
+        pictures.run_tool = lambda command: json.dumps({"streams": streams})
+
+    try:
+        probe_as(("mjpeg", 32, 40))
+        assert fetch(jpeg).read_bytes() == jpeg
+        for extra in (("mjpeg", 64, 80), ("mjpeg", 128, 40), ("png", 32, 40)):
+            probe_as(extra)
+            fails(lambda: fetch(jpeg), "expected a 64x80")
+    finally:
+        pictures.run_tool = real_tool
 
     def broken(url, timeout):
         raise OSError(f"cannot open {url}")

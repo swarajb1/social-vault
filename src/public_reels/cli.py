@@ -87,9 +87,11 @@ def remove_link(path: Path, post_id: str) -> None:
         temporary.unlink(missing_ok=True)
 
 
-def _where(number: int, post_id: str) -> str:
-    """Line 0 is a link taken from the status file, not the links file."""
-    return f"Line {number}" if number else post_id
+def _where(number: int, post_id: str | None) -> str:
+    """"Line 3 (POST_ID)". Line 0 is a link taken from the status file, not the links file."""
+    if not number:
+        return post_id or ""
+    return f"Line {number} ({post_id})" if post_id else f"Line {number}"
 
 
 def _saved_text(record: dict) -> str:
@@ -110,19 +112,20 @@ def download(links_path: Path = LINKS) -> int:
         if pause:
             time.sleep(DOWNLOAD_PAUSE_SECONDS)
         pause = True
+        where = _where(number, _instagram_id(link))
         try:
             record, downloaded = save_post(link, store)
             pause = downloaded
         except ERRORS as error:
             failures += 1
-            print(f"Line {number}: failed: {error}", file=sys.stderr)
+            print(f"{where}: failed: {error}", file=sys.stderr)
             continue
-        print(f"Line {number}: {'downloaded' if downloaded else 'already saved'}: {_saved_text(record)}", flush=True)
+        print(f"{where}: {'downloaded' if downloaded else 'already saved'}: {_saved_text(record)}", flush=True)
         try:
             session.add(record)
         except OSError as error:
             failures += 1
-            print(f"Line {number}: the post is saved, but the CSV write failed: {error}", file=sys.stderr)
+            print(f"{where}: the post is saved, but the CSV write failed: {error}", file=sys.stderr)
 
     if session.created:
         print(f"Session CSV: {session.path}")
