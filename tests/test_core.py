@@ -120,8 +120,8 @@ def check_picture_rules() -> None:
         assert not allows_pictures(link)
 
     info = {"channel": "philosophaire_", "timestamp": 1796043032}
-    assert file_stem(info, "DgXcddWEbIk", 1) == "philosophaire__20261130-125032Z__01__DgXcddWEbIk"
-    assert file_stem({"channel": "a"}, "id", 13) == "a__13__id"
+    assert file_stem(info, "DgXcddWEbIk", 1) == "philosophaire__20261130-125032Z__DgXcddWEbIk__01"
+    assert file_stem({"channel": "a"}, "id", 13) == "a__id__13"
 
     with_video, without = {"formats": [{"vcodec": "vp9"}]}, {"formats": []}
     assert classify(without, (1, 10, 10)) == "picture"
@@ -213,7 +213,7 @@ def check_save_flow(folder: Path) -> None:
         state.update(fail_at=None)
         many, _ = save_post(link, store)
         names = [Path(f).name.split("__", 2)[2] for f in many["files"]]
-        assert names == ["01__many.jpg", "02__many.mp4", "03__many.jpg"] and many["duration"] is None
+        assert names == ["many__01.jpg", "many__02.mp4", "many__03.jpg"] and many["duration"] is None
         assert store.get("instagram", "many")["files"] == many["files"]
         assert save_post(link, store)[1] is False
 

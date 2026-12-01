@@ -6,6 +6,7 @@ from collections.abc import Callable
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from saved_posts.instagram import login
 from saved_posts.instagram.browser import BLOCKED_PATHS, Browser, StopRun
 
 LOGIN_URL = "https://www.instagram.com/accounts/login/"
@@ -54,13 +55,34 @@ def post_id(link: str) -> str | None:
     return match[1] if match else None
 
 
-def log_in(browser: Browser, url_file: Path, ask: Callable[[str], str] = input) -> str:
-    """You log in yourself. Return the saved posts address, with the browser on it."""
+def _log_in_automatically(browser: Browser, credentials: login.Credentials) -> bool:
+    """One attempt. Return False if you need to finish in the window."""
+    print("Logging in automatically. There are 10 to 20 seconds between actions.", flush=True)
+    try:
+        if login.submit(browser, credentials):
+            return True
+    except StopRun:
+        raise
+    except Exception as error:  # only the type is shown: a message could repeat what was typed
+        print(f"Automatic login failed: {type(error).__name__}.", flush=True)
+    print("Automatic login didn't finish. It won't be tried again.", flush=True)
+    return False
+
+
+def log_in(
+    browser: Browser,
+    url_file: Path,
+    ask: Callable[[str], str] = input,
+    credentials: login.Credentials | None = None,
+) -> str:
+    """Log in with your login file if there is one, otherwise you do. Return the saved posts address, opened."""
     remembered = valid_saved_url(url_file.read_text(encoding="utf-8")) if url_file.is_file() else None
     browser.open(LOGIN_URL)
     browser.login_prompted = True
+    automatic = credentials is not None and _log_in_automatically(browser, credentials)
     if remembered:
-        ask("Log in in the Chrome window, including any two-factor step, then press Enter here. ")
+        if not automatic:
+            ask("Log in in the Chrome window, including any two-factor step, then press Enter here. ")
         browser.check_page()
         browser.open(remembered)
         return remembered

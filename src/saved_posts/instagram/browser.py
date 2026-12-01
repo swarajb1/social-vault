@@ -1,6 +1,6 @@
 """A Chrome session with a temporary profile, paced actions and stop checks.
 
-Nothing here hides that the browser is automated, and nothing types or reads your password.
+Nothing here hides that the browser is automated.
 """
 
 import os
@@ -74,6 +74,10 @@ def chrome(*arguments: str) -> Iterator[webdriver.Chrome]:
         options = webdriver.ChromeOptions()
         for argument in (f"--user-data-dir={profile}", *arguments):
             options.add_argument(argument)
+        # Chrome must not offer to keep the password.
+        options.add_experimental_option(
+            "prefs", {"credentials_enable_service": False, "profile.password_manager_enabled": False}
+        )
         # A new session keeps Ctrl-C in the terminal from killing the driver and Chrome before logout.
         service = webdriver.ChromeService(popen_kw={"start_new_session": True})
         driver = webdriver.Chrome(options=options, service=service)

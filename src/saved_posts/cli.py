@@ -10,13 +10,14 @@ from pathlib import Path
 
 from selenium.common.exceptions import WebDriverException
 
-from saved_posts.instagram import saved
+from saved_posts.instagram import login, saved
 from saved_posts.instagram.browser import Browser, StopRun, chrome
 from saved_posts.unsave import open_history, verdict
 
 PRIVATE = Path("private_data/saved-posts/instagram")
 LINKS = PRIVATE / "links.txt"
 SAVED_URL = PRIVATE / "saved_url.txt"
+LOGIN_FILE = Path("zz_saved/logins/insta.json")
 HISTORY = Path("downloads/vault.db")
 DEFAULT_SCROLLS = 5
 NOT_CONFIRMED = (
@@ -49,10 +50,10 @@ class LinkFile:
         self.added += 1
 
 
-def _read_saved(browser: Browser, max_scrolls: int, found) -> bool:
+def _read_saved(browser: Browser, credentials: login.Credentials | None, max_scrolls: int, found) -> bool:
     """Log in and read the saved list. Print why if it stops early. Return True if it finished."""
     try:
-        url = saved.log_in(browser, SAVED_URL)
+        url = saved.log_in(browser, SAVED_URL, credentials=credentials)
         print("Reading your saved posts. There are 10 to 20 seconds between actions.", flush=True)
         count, ended = saved.collect(browser, url.removeprefix("https://www.instagram.com"), max_scrolls, found)
     except StopRun as error:
@@ -76,10 +77,17 @@ def _walk_saved(max_scrolls: int, found) -> bool:
     finished = False
     logged_out = True
     try:
+        credentials = login.load(LOGIN_FILE)
+    except ValueError as error:  # before Chrome opens
+        print(f"Error: {error}", file=sys.stderr)
+        return False
+    if credentials is None:
+        print(f"No {LOGIN_FILE}, so you log in yourself.")
+    try:
         with chrome() as driver:
             browser = Browser(driver)
             try:
-                finished = _read_saved(browser, max_scrolls, found)
+                finished = _read_saved(browser, credentials, max_scrolls, found)
             finally:  # also when an error is on its way out
                 logged_out = saved.end_session(browser)
                 with contextlib.suppress(OSError):

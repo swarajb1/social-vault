@@ -134,7 +134,18 @@ make insta-collect SCROLLS=all      # read the whole list; the default is 5 scro
 
 Run these in a terminal. Google Chrome is required. Selenium may download the matching Chrome driver and keeps it in `~/.cache/selenium/`. The app turns off that downloader's usage statistics.
 
-1. Chrome opens with a new temporary profile. **You log in every time**, then press Enter in the terminal. The app never types or reads your password. The profile is deleted when the run ends. If the app or Chrome crashes, deletion isn't guaranteed.
+1. Chrome opens with a new temporary profile, so **every run logs in again**. The profile is deleted when the run ends. If the app or Chrome crashes, deletion isn't guaranteed.
+
+   - **With a login file** at `zz_saved/logins/insta.json`, the app fills in Instagram's form once. It types only on the `www.instagram.com` login page, and doesn't print or log your login details. If login doesn't finish, for example because of two-factor, a security check or a wrong password, it doesn't try again: you finish in the window and press Enter. A recognised rate-limit message stops the run.
+   - **Without the file**, you log in yourself, then press Enter in the terminal.
+
+   The file looks like this:
+
+   ```json
+   {"username": "your login", "password": "your password"}
+   ```
+
+   **Your password is stored as plain text in that file.** The root `.gitignore` excludes `zz_saved/`, but ignoring isn't encryption. Limit the file to your own account with `chmod 600 zz_saved/logins/insta.json`. Delete it to go back to logging in yourself. Automatic login may be more likely to trigger Instagram's security checks.
 2. The app opens your All posts saved page. Its address is kept in `private_data/saved-posts/instagram/saved_url.txt`. If that file is missing, open the page yourself before pressing Enter.
 3. It scrolls the list and reads posts before each scroll, because the page removes posts that move out of view. There's a random 10 to 20 second wait between actions.
 4. **It tries to log out before Chrome closes**, after success, an error, a stop check, `Ctrl-C`, a normal stop signal or a closed terminal. This takes about half a minute or longer. Press `Ctrl-C` again to skip it.
@@ -169,8 +180,8 @@ downloads/
 ```text
 username__datetime__postid.jpg          single picture
 username__datetime__postid.mp4          single video
-username__datetime__01__postid.jpg      carousel, item 1
-username__datetime__02__postid.mp4      carousel, item 2
+username__datetime__postid__01.jpg      carousel, item 1
+username__datetime__postid__02.mp4      carousel, item 2
 ```
 
 - `username` is the account handle or, if there isn't one, the display name. Spaces and most symbols are replaced or removed. If nothing usable is left, it's `unknown`.
@@ -233,6 +244,7 @@ src/saved_posts/
   unsave.py            download history and file checks
   instagram/
     browser.py         temporary Chrome profile, waits and stop checks
+    login.py           automatic login from your login file
     saved.py           login wait, reading saved links and logout
 tests/test_core.py     public mode offline checks
 tests/test_saved_posts.py  saved posts offline checks
@@ -255,8 +267,8 @@ Modes don't get separate download folders automatically. Before adding one, deci
 
 ## Status and limitations
 
-- Saved posts mode has been tested offline, with real Chrome on a local page and in one Selenium check on real Instagram. That check collected links twice and moved through three posts. It didn't read the whole saved list. The preview hasn't been run against real download history.
-- Logout has been tested offline and with real Chrome against a local copy of the menu, including `Ctrl-C` and a closed terminal signal. The menu steps were checked once on real Instagram through Chrome MCP. **The Selenium logout hasn't run on real Instagram yet.** A second `Ctrl-C` has only been tested offline.
+- Saved posts mode has been tested offline, with real Chrome on a local page and in one Selenium check on real Instagram. That check collected links twice and moved through three posts. It didn't read the whole saved list. One real preview read 126 posts up to the scroll limit and found 5 that would be unsaved. You confirmed that the results looked right and the run didn't change your saved list.
+- Logout has been tested offline and with real Chrome against a local copy of the menu, including `Ctrl-C` and a closed terminal signal. The menu steps were checked once on real Instagram through Chrome MCP. The Selenium logout worked on real Instagram after one normal finish. `Ctrl-C` hasn't been tried there. A second `Ctrl-C` has only been tested offline. Automatic login failed in its one full real run, because the `Log in` click was blocked; login was finished by hand.
 - The command line works. A local web page, planned for `127.0.0.1:5003`, isn't built yet.
 - Real downloads have been tested with one single picture, carousels of 5 and 13 pictures, one Instagram reel and one Facebook reel.
 - **A real carousel that mixes pictures and videos hasn't been tested.** It was only simulated by joining the data of a real picture and a real reel.

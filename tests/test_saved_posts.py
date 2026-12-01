@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 
 from public_reels.store import Store
 from saved_posts import cli
-from saved_posts.instagram import saved
+from saved_posts.instagram import login, saved
 from saved_posts.instagram.browser import PAGE_STATE, Browser, StopRun
 from saved_posts.unsave import open_history, verdict
 
@@ -178,7 +178,8 @@ def check_logout() -> None:
 
 def check_every_exit_logs_out() -> None:
     """The command's own flow, with Chrome and the login prompt replaced."""
-    originals = cli.chrome, cli.Browser, saved.log_in, saved.collect
+    originals = cli.chrome, cli.Browser, saved.log_in, saved.collect, cli.LOGIN_FILE
+    cli.LOGIN_FILE = Path("no-such-login-file.json")  # the checks never read your real one
     current: dict = {}
 
     @contextlib.contextmanager
@@ -188,7 +189,7 @@ def check_every_exit_logs_out() -> None:
         yield current["driver"]
         current["closed_after"] = list(kinds(current["log"]))
 
-    def fake_log_in(browser, _url_file):
+    def fake_log_in(browser, _url_file, **_options):
         browser.login_prompted = True
         return SAVED_URL
 
@@ -223,7 +224,115 @@ def check_every_exit_logs_out() -> None:
         result, text = run(signs_out=False)
         assert result is False and "LOG OUT NOT CONFIRMED" in text
     finally:
-        cli.chrome, cli.Browser, saved.log_in, saved.collect = originals
+        cli.chrome, cli.Browser, saved.log_in, saved.collect, cli.LOGIN_FILE = originals
+
+
+SECRET_NAME, SECRET_PASSWORD = "made-up-user", "made-up-p4ss!"
+FIELDS = {login.USERNAME_FIELD: "name", login.PASSWORD_FIELD: "password", login.LOG_IN_BUTTON: "button"}
+
+
+class FakeElement:
+    def __init__(self, driver, kind):
+        self.driver, self.kind = driver, kind
+
+    def is_displayed(self):
+        return True
+
+    def send_keys(self, text):
+        self.driver.log.append(("type " + self.kind, None))
+        self.driver.typed[self.kind] = text
+        if self.driver.typing_fails:
+            raise RuntimeError(f"could not type {text}")
+
+    def click(self):
+        self.driver.log.append(("click log in", None))
+        if self.driver.accepts:
+            self.driver.current_url = "https://www.instagram.com/accounts/onetap/"
+            self.driver.state = {"password": False, "text": ""}
+        else:
+            self.driver.state = {"password": True, "text": self.driver.reply}
+
+
+class LoginDriver(FakeDriver):
+    def __init__(self, log):
+        super().__init__([["a"]], log)
+        self.typed, self.accepts, self.typing_fails, self.reply, self.landing = {}, True, False, "", None
+        self.menu = False
+
+    def get(self, url):
+        super().get(url)
+        self.current_url = self.landing or url
+        self.state = {"password": "/accounts/login" in url, "text": ""}
+
+    def find_elements(self, _by, selector):
+        return [FakeElement(self, FIELDS[selector])]
+
+
+def check_automatic_login(folder: Path) -> None:
+    path = folder / "login.json"
+    assert login.load(path) is None
+    for bad in ("not json " + SECRET_PASSWORD, "[]", '{"username": "x"}', '{"username": "", "password": "y"}',
+                f'{{"user": "x", "password": "{SECRET_PASSWORD}"}}'):
+        path.write_text(bad)
+        try:
+            login.load(path)
+        except ValueError as error:
+            assert SECRET_PASSWORD not in str(error)
+            continue
+        raise AssertionError(f"accepted: {bad}")
+    path.write_text(f'{{"username": "{SECRET_NAME}", "password": "{SECRET_PASSWORD}"}}')
+    credentials = login.load(path)
+    assert SECRET_PASSWORD not in repr(credentials) and SECRET_NAME not in repr(credentials)
+
+    url_file = folder / "auto_url.txt"
+    url_file.write_text(SAVED_URL)
+
+    def run(**setup):
+        log: list = []
+        driver = LoginDriver(log)
+        for name, value in setup.items():
+            setattr(driver, name, value)
+        browser = Browser(driver, sleep=lambda seconds: log.append(("wait", seconds)))
+        asked = []
+
+        def ask(prompt):
+            asked.append(prompt)
+            driver.current_url, driver.state = "https://www.instagram.com/", {"password": False, "text": ""}
+
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
+            try:
+                result = saved.log_in(browser, url_file, ask, credentials)
+            except StopRun as error:
+                result = str(error)
+        assert SECRET_PASSWORD not in output.getvalue() + str(result) + str(asked)
+        assert SECRET_NAME not in output.getvalue() + str(result) + str(asked)
+        return result, driver, log, asked
+
+    result, driver, log, asked = run()
+    assert result == SAVED_URL and not asked
+    assert driver.typed == {"name": SECRET_NAME, "password": SECRET_PASSWORD}
+    assert kinds(log) == ["open", "type name", "type password", "click log in", "open"]
+    # A wait sits between each of these actions.
+    positions = [n for n, (kind, _) in enumerate(log) if kind != "wait"]
+    assert all(any(kind == "wait" and value >= 10 for kind, value in log[a + 1 : b])
+               for a, b in zip(positions, positions[1:]))
+
+    # Wrong password or two-factor: one attempt, then you finish by hand.
+    result, driver, log, asked = run(accepts=False)
+    assert result == SAVED_URL and len(asked) == 1 and kinds(log).count("click log in") == 1
+    # An error while typing doesn't repeat what was typed, and isn't retried.
+    result, driver, log, asked = run(typing_fails=True)
+    assert len(asked) == 1 and kinds(log).count("type name") == 1 and "click log in" not in kinds(log)
+    # Anywhere but Instagram's login page, nothing is typed.
+    for elsewhere in ("https://evil.example/accounts/login/", "http://www.instagram.com/accounts/login/",
+                      "https://www.instagram.com.evil.example/accounts/login/",
+                      "https://www.instagram.com/someone/"):
+        result, driver, log, asked = run(landing=elsewhere)
+        assert driver.typed == {}, elsewhere
+    # A rate limit message stops the run without asking.
+    result, driver, log, asked = run(accepts=False, reply="please wait a few minutes before you try again.")
+    assert "rate limit" in result and not asked
 
 
 def check_addresses_and_login(folder: Path) -> None:
@@ -327,6 +436,7 @@ if __name__ == "__main__":
     check_every_exit_logs_out()
     with tempfile.TemporaryDirectory() as temporary:
         check_addresses_and_login(Path(temporary))
+        check_automatic_login(Path(temporary))
         check_history(Path(temporary))
         check_link_file(Path(temporary))
     print("saved posts checks passed")

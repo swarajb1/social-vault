@@ -60,7 +60,7 @@ def file_stem(info: dict, post_id: str, sequence: int | None = None) -> str:
     ts = info.get("timestamp")
     when = None if ts is None else datetime.fromtimestamp(ts, timezone.utc).strftime("%Y%m%d-%H%M%SZ")
     number = None if sequence is None else f"{sequence:02d}"
-    return "__".join(part for part in (user, when, number, post_id) if part)
+    return "__".join(part for part in (user, when, post_id, number) if part)
 
 
 def _upload_date(info: dict) -> str | None:
