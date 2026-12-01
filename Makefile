@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := help
-.PHONY: help install download insta-saved-download insta-login-download insta-collect insta-unsave list test
+.PHONY: help install download insta-saved-download insta-login-download insta-collect insta-unsave test
 
 SAVED := private_data/saved-posts/instagram
 LIMIT ?= 10
@@ -27,9 +27,6 @@ insta-collect: ## Log in, add saved post links to the saved links file (SCROLLS=
 
 insta-unsave: ## UNSAVES downloaded posts, link by link (LIMIT=10 or all, PREVIEW=1 only lists)
 	poetry run saved-posts instagram unsave --limit "$(LIMIT)" $(if $(PREVIEW),--preview)
-
-list: ## List saved posts
-	poetry run public-reels list
 
 test: ## Run the offline checks
 	poetry run python tests/test_core.py
