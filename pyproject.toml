@@ -1,0 +1,16 @@
+[project]
+name = "social-vault"
+version = "0.1.0"
+description = "Social media downloaders, one folder per mode."
+requires-python = ">=3.12"
+dependencies = ["yt-dlp (>=2026.11.23)"]
+
+[project.scripts]
+public-reels = "public_reels.cli:main"
+
+[tool.poetry]
+packages = [{ include = "public_reels", from = "public-reels/src" }]
+
+[build-system]
+requires = ["poetry-core>=2.0"]
+build-backend = "poetry.core.masonry.api"
