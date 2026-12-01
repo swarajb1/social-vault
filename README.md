@@ -5,6 +5,7 @@ Save social media posts to your own computer. The project is organised into **mo
 | Mode | What it does | Interface |
 |---|---|---|
 | [`public-reels`](src/public_reels/) | Downloads public Instagram pictures, carousels and reels, and Facebook reels | Command line |
+| [`saved-posts`](src/saved_posts/) | Collects your Instagram saved post links and previews which could be unsaved. Downloads and unsaves nothing. | Command line, with Chrome |
 
 > **Public posts only (Facebook: reels only).** The `public-reels` mode doesn't log in or use cookies. Private and restricted posts aren't supported, and neither are public posts that require a login to open. Save only your own posts or posts you have permission to save. Public doesn't mean free to reuse, and platforms may restrict automated downloading in their terms.
 
@@ -59,10 +60,12 @@ Run these from the project root:
 | `make install` | Installs the locked dependencies |
 | `make download` | Downloads every link in `private_data/links.txt` |
 | `make insta-saved-download` | Downloads and marks your [saved Instagram links](#saved-instagram-links) |
+| `make insta-collect` | [Adds your saved post links](#saved-posts-mode) to the saved links file |
+| `make insta-unsave` | [Previews](#saved-posts-mode) which saved posts could be unsaved. Clicks nothing. |
 | `make list` | Lists saved posts |
 | `make test` | Runs the offline checks |
 
-These commands currently run the `public-reels` mode. If you call `poetry run public-reels download` directly, run it from the project root, because the app looks for `private_data/links.txt` and `downloads/` in the current folder.
+The `insta-collect` and `insta-unsave` commands run the `saved-posts` mode. The others run `public-reels`. If you call `poetry run public-reels download` directly, run it from the project root, because the app looks for `private_data/links.txt` and `downloads/` in the current folder.
 
 ## Supported links
 
@@ -118,6 +121,35 @@ Each post is marked in `status.csv` next to the links file:
 - Links marked `failed` are skipped until you use `RETRY=1`. Retries try new links first, then the ones that failed longest ago.
 - A post with a missing or zero byte file is downloaded again.
 - The command ends with an error if any link failed.
+
+## Saved posts mode
+
+**Automating your account has risks.** Instagram's terms restrict automated access, so your account could be challenged, limited or disabled. Logging in often from a new browser profile may also trigger security checks. The waits between actions don't remove these risks.
+
+```bash
+make insta-collect                  # add saved post links to the saved links file
+make insta-unsave                   # preview only
+make insta-collect SCROLLS=all      # read the whole list; the default is 5 scrolls
+```
+
+Run these in a terminal. Google Chrome is required. Selenium may download the matching Chrome driver and keeps it in `~/.cache/selenium/`. The app turns off that downloader's usage statistics.
+
+1. Chrome opens with a new temporary profile. **You log in every time**, then press Enter in the terminal. The app never types or reads your password. The profile is deleted when the run ends. If the app or Chrome crashes, deletion isn't guaranteed.
+2. The app opens your All posts saved page. Its address is kept in `private_data/saved-posts/instagram/saved_url.txt`. If that file is missing, open the page yourself before pressing Enter.
+3. It scrolls the list and reads posts before each scroll, because the page removes posts that move out of view. There's a random 10 to 20 second wait between actions.
+4. **It tries to log out before Chrome closes**, after success, an error, a stop check, `Ctrl-C`, a normal stop signal or a closed terminal. This takes about half a minute or longer. Press `Ctrl-C` again to skip it.
+
+If you see `LOG OUT NOT CONFIRMED`, you may still be logged in on Instagram's side. End that session from another Instagram login, in the list of places where you're logged in. The command exits with an error.
+
+- Logout clicks `Settings`, then `Log out`, in Instagram's own menu. It needs the page in English.
+- Logout is confirmed only by Instagram's logged-out page: a password box or account chooser, with no site menu.
+- After a security check or rate limit, it tries once. It doesn't solve or dismiss a check, or navigate away from a security check page.
+- A crash, forced quit, power loss or lost connection can prevent logout. After a forced quit, Chrome may stay open and logged in: close it yourself.
+
+- `insta-collect` only appends posts that aren't already in the saved links file. It never changes existing lines.
+- `insta-unsave` is a preview. A post would qualify only if public mode has downloaded it and every recorded file is present and isn't empty. Without `downloads/vault.db`, it stops before opening Chrome. **Unsaving isn't built yet**, and `APPLY=1` is refused.
+- The run stops on a login page, security check or recognised rate-limit message. The message text checks haven't been seen in a real run. The app doesn't hide that the browser is automated.
+- Reaching several scrolls with nothing new doesn't prove every saved post was found.
 
 ## Output
 
@@ -196,7 +228,14 @@ src/public_reels/
   pictures.py          picture fetching and checks
   store.py             files, SQLite and session CSV
   marks.py             status file for saved links
-tests/test_core.py     offline checks
+src/saved_posts/
+  cli.py               collect and preview commands
+  unsave.py            download history and file checks
+  instagram/
+    browser.py         temporary Chrome profile, waits and stop checks
+    saved.py           login wait, reading saved links and logout
+tests/test_core.py     public mode offline checks
+tests/test_saved_posts.py  saved posts offline checks
 ```
 
 The offline checks cover link parsing, file names, links file reading, CSV output, error message cleanup, picture rules, the all-or-nothing save, status marks and the saved link run's limits, retries and stops. They need `ffmpeg` and don't download anything:
@@ -216,6 +255,8 @@ Modes don't get separate download folders automatically. Before adding one, deci
 
 ## Status and limitations
 
+- Saved posts mode has been tested offline, with real Chrome on a local page and in one Selenium check on real Instagram. That check collected links twice and moved through three posts. It didn't read the whole saved list. The preview hasn't been run against real download history.
+- Logout has been tested offline and with real Chrome against a local copy of the menu, including `Ctrl-C` and a closed terminal signal. The menu steps were checked once on real Instagram through Chrome MCP. **The Selenium logout hasn't run on real Instagram yet.** A second `Ctrl-C` has only been tested offline.
 - The command line works. A local web page, planned for `127.0.0.1:5003`, isn't built yet.
 - Real downloads have been tested with one single picture, carousels of 5 and 13 pictures, one Instagram reel and one Facebook reel.
 - **A real carousel that mixes pictures and videos hasn't been tested.** It was only simulated by joining the data of a real picture and a real reel.
