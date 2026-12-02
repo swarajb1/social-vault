@@ -75,16 +75,69 @@ def remove_link(path: Path, post_id: str) -> None:
     kept = [line for line in lines if _instagram_id(line) != post_id]
     if len(kept) == len(lines):
         return
+    _replace_text(path, "\n".join(kept))
+
+
+def _replace_text(path: Path, text: str) -> None:
+    """Write a complete new file, then swap it in, so an interruption never leaves half a file."""
     handle, name = tempfile.mkstemp(dir=path.parent, prefix=".links-", suffix=".tmp")
     temporary = Path(name)
     try:
         with open(handle, "w", encoding="utf-8", newline="") as file:
-            file.write("\n".join(kept))
+            file.write(text)
             file.flush()
             os.fsync(file.fileno())
         os.replace(temporary, path)
     finally:
         temporary.unlink(missing_ok=True)
+
+
+def move_links(source: Path, links_path: Path, status_path: Path, count: int) -> int:
+    """Move the last count Instagram links of source to the end of links_path, in source order.
+
+    Links already in links_path or status_path are taken out of source but not added again. They are added
+    before source is rewritten, so a crash in between leaves a link in both files, never in neither.
+    ponytail: no lock on links_path, so don't run this while a saved links download or collect runs.
+    """
+    try:
+        lines = source.read_bytes().decode("utf-8").split("\n")
+        existing = links_path.read_bytes().decode("utf-8") if links_path.exists() else ""
+        known = {_instagram_id(line) for line in existing.split("\n")} | set(Marks(status_path).rows)
+    except (OSError, UnicodeError, ValueError) as error:
+        print(f"Error: {error}. Nothing was moved.", file=sys.stderr)
+        return 1
+    taken: list[int] = []  # line indexes, found from the bottom
+    for index in range(len(lines) - 1, -1, -1):
+        if len(taken) == count:
+            break
+        if _instagram_id(lines[index]):
+            taken.append(index)
+    if not taken:
+        print(f"No Instagram links in {source}. Nothing was moved.")
+        return 0
+    added: list[str] = []
+    for index in reversed(taken):
+        post_id = _instagram_id(lines[index])
+        if post_id not in known:
+            known.add(post_id)
+            added.append(lines[index].strip().lstrip("\ufeff"))
+    try:
+        if added:
+            with links_path.open("a", encoding="utf-8") as file:
+                gap = "\n" if existing and not existing.endswith("\n") else ""
+                file.write(gap + "\n".join(added) + "\n")
+                file.flush()
+                os.fsync(file.fileno())
+        drop = set(taken)
+        kept = [line for index, line in enumerate(lines) if index not in drop]
+        _replace_text(source, "\n".join(kept))
+    except OSError as error:
+        print(f"Error: {error}", file=sys.stderr)
+        return 1
+    left = sum(1 for line in kept if _instagram_id(line))
+    print(f"Moved {len(taken)} links ({len(added)} added to {links_path}, {len(taken) - len(added)} already tracked). "
+          f"{left} Instagram links left in {source}.")
+    return 0
 
 
 def _where(number: int, post_id: str | None) -> str:
@@ -298,6 +351,12 @@ def _limit(text: str) -> int:
     raise argparse.ArgumentTypeError("use a number above zero, or all")
 
 
+def _count(text: str) -> int:
+    if text.isascii() and text.isdigit() and int(text) > 0:
+        return int(text)
+    raise argparse.ArgumentTypeError("use a number above zero")
+
+
 def show_list() -> int:
     records = Store(DOWNLOADS).all()
     if not records:
@@ -333,9 +392,17 @@ def main() -> None:
     downloading.add_argument("--limit", type=_limit, help=f"with --status: links to try, or all ({DEFAULT_LIMIT})")
     downloading.add_argument("--retry-failed", action="store_true", help="with --status: try failed links again")
     commands.add_parser("list", help="list saved posts", description=f"List saved posts. {SCOPE}.")
+    text = "move the last Instagram links of one file to the end of a links file"
+    moving = commands.add_parser("move-links", help=text, description=f"{text[0].upper()}{text[1:]}.")
+    moving.add_argument("--from", dest="source", type=Path, required=True, help="file to take the links from")
+    moving.add_argument("--links", type=Path, required=True, help="links file to add them to")
+    moving.add_argument("--status", type=Path, required=True, help="status file of links already tried")
+    moving.add_argument("--count", type=_count, default=100, help="how many links to move (100)")
     arguments = parser.parse_args()
     if arguments.command == "list":
         sys.exit(show_list())
+    if arguments.command == "move-links":
+        sys.exit(move_links(arguments.source, arguments.links, arguments.status, arguments.count))
     if arguments.status is None:
         if arguments.limit is not None or arguments.retry_failed:
             parser.error("--limit and --retry-failed need --status")

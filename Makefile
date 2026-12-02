@@ -1,9 +1,10 @@
 .DEFAULT_GOAL := help
-.PHONY: help install download insta-saved-download insta-login-download insta-collect insta-unsave insta-unsave-list test
+.PHONY: help install download insta-saved-download insta-login-download insta-collect insta-unsave insta-unsave-list insta-move-links test
 
 SAVED := private_data/saved-posts/instagram
 LIMIT ?= 10
 SCROLLS ?= 5
+COUNT ?= 100
 
 help: ## Show this help (public posts only; Facebook: reels only)
 	@grep -E '^[a-z-]+:.*## ' $(firstword $(MAKEFILE_LIST)) | awk -F ':.*## ' '{printf "  make %-21s %s\n", $$1, $$2}'
@@ -30,6 +31,10 @@ insta-unsave: ## UNSAVES downloaded posts, link by link (LIMIT=10 or all, PREVIE
 
 insta-unsave-list: ## Lists every downloaded link still to unsave (no Chrome, nothing changed)
 	poetry run saved-posts instagram unsave --limit all --preview
+
+insta-move-links: ## Moves the last Instagram links of saved_posts_original.txt to the saved links file (COUNT=100)
+	poetry run public-reels move-links --from private_data/saved_posts_original.txt --links $(SAVED)/links.txt \
+		--status $(SAVED)/status.csv --count "$(COUNT)"
 
 test: ## Run the offline checks
 	poetry run python tests/test_core.py

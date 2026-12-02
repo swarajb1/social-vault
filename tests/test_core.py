@@ -491,6 +491,28 @@ def check_saved_run(folder: Path) -> None:
         raise AssertionError(f"accepted limit {bad!r}")
 
 
+def check_move_links(folder: Path) -> None:
+    folder = folder / "move"
+    folder.mkdir()
+    source, links, status = folder / "original.txt", folder / "links.txt", folder / "status.csv"
+    ig = "https://www.instagram.com/{}/{}/".format
+    fb = "https://www.facebook.com/reel/2003613543827094"
+    source.write_text("\n".join([ig("p", "a"), ig("reel", "b"), "", ig("p", "c"), fb, ig("reel", "d"), ig("p", "e")]))
+    links.write_text(ig("p", "old"))  # no final newline
+    Marks(status).mark("d", ig("reel", "d"), "failed")
+    output = io.StringIO()
+    with contextlib.redirect_stdout(output):
+        assert cli.move_links(source, links, status, 3) == 0
+    # The last 3 Instagram links leave the original; d was already tried, so only c and e are added, in order.
+    assert links.read_text() == "\n".join([ig("p", "old"), ig("p", "c"), ig("p", "e")]) + "\n"
+    assert source.read_text() == "\n".join([ig("p", "a"), ig("reel", "b"), "", fb])
+    assert "Moved 3 links (2 added" in output.getvalue() and "2 Instagram links left" in output.getvalue()
+    with contextlib.redirect_stdout(io.StringIO()):
+        assert cli.move_links(source, links, status, 100) == 0  # fewer left than asked: moves what is there
+        assert cli.move_links(source, links, status, 100) == 0  # none left: nothing changes
+    assert source.read_text() == "\n" + fb and links.read_text().endswith(ig("reel", "b") + "\n")
+
+
 if __name__ == "__main__":
     check_error_messages()
     check_picture_rules()
@@ -503,4 +525,5 @@ if __name__ == "__main__":
         check_save_flow(Path(temporary))
         check_marks(Path(temporary))
         check_saved_run(Path(temporary))
+        check_move_links(Path(temporary))
     print("all checks passed")
