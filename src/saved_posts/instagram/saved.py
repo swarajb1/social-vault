@@ -74,19 +74,21 @@ def _start_login(browser: Browser, credentials: login.Credentials | None) -> Non
 
 
 def _enter_codes(browser: Browser, ask: Callable[[str], str]) -> None:
-    """Ask for the login code in the terminal and type it in, up to 5 times, waiting a minute after each."""
+    """Ask for the login code in the terminal and type it in, up to 5 times. A refused code is asked for again."""
     for attempt in range(1, login.CODE_TRIES + 1):
         code = ask(f"Enter the login code from Instagram (try {attempt} of {login.CODE_TRIES}): ").strip()
         if code:
-            login.enter_code(browser, code)
-            print(f"Waiting up to {login.CODE_WAIT_SECONDS} seconds for Instagram to accept it.", flush=True)
-            login.wait_after_login(browser, login.CODE_WAIT_SECONDS,
+            try:
+                login.enter_code(browser, code)
+            except login.FormNotFound:
+                return  # the page moved on, perhaps a slow accept of the last code; the checks after this decide
+            print(f"Checking for up to {login.CODE_CHECK_SECONDS} seconds that Instagram accepts it.", flush=True)
+            login.wait_after_login(browser, login.CODE_CHECK_SECONDS,
                                    lambda driver: login.logged_in(driver) or not login.on_code_page(driver))
         if not login.on_code_page(browser.driver):
             return  # logged in, or another page that the checks after this handle
     browser.login_prompted = False  # never logged in, so there is nothing to log out of
-    minutes = login.CODE_TRIES * login.CODE_WAIT_SECONDS // 60
-    raise StopRun(f"Instagram didn't accept a login code within {minutes} minutes. Chrome is closing.")
+    raise StopRun(f"Instagram didn't accept any of {login.CODE_TRIES} login codes. Chrome is closing.")
 
 
 def _finish_login(browser: Browser, credentials: login.Credentials | None, ask: Callable[[str], str] = input) -> None:

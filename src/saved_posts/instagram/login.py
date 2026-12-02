@@ -18,7 +18,7 @@ LOGIN_WAIT_SECONDS = 30  # in total, from sending the form to opening the saved 
 CODE_PATHS = ("/accounts/login/two_step_verification", "/auth_platform/codeentry")
 CODE_FIELD = 'form input[type="text"]'
 CODE_TRIES = 5
-CODE_WAIT_SECONDS = 60  # after each code, so 5 minutes in all
+CODE_CHECK_SECONDS = 10  # after each code; still on the code page after this means the code was refused
 HAS_SITE_MENU = """return !!document.querySelector('svg[aria-label="Settings"], svg[aria-label="Home"]');"""
 
 

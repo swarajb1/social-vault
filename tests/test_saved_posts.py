@@ -370,13 +370,13 @@ def check_automatic_login(folder: Path) -> None:
     assert result == SAVED_URL and len(asked) == 2 and "try 2 of 5" in asked[1]
     assert kinds(log) == ["open", "type name", "type password", "press enter"] + ["type code", "send code"] * 2 + ["open"]
     assert driver.typed["code"] == "222222"
-    # Every code refused: 5 tries with a minute's wait after each, then stop without trying to log out.
+    # Every code refused: asked again after a 10 second check, 5 tries, then stop without trying to log out.
     result, driver, log, asked = run(("901234", "912345", "923456", "934567", "945678"), accepts=False, code_page=CODE_PAGE)
-    assert "within 5 minutes" in result and len(asked) == 5 and kinds(log).count("send code") == 5
-    assert sum(value for kind, value in log if kind == "wait" and value == 2) == 30 + 5 * 60
+    assert "any of 5 login codes" in result and len(asked) == 5 and kinds(log).count("send code") == 5
+    assert sum(value for kind, value in log if kind == "wait" and value == 2) == 30 + 5 * 10
     # An empty answer types nothing and counts as a try.
     result, driver, log, asked = run(accepts=False, code_page=CODE_PAGE)
-    assert "within 5 minutes" in result and len(asked) == 5 and "type code" not in kinds(log)
+    assert "any of 5 login codes" in result and len(asked) == 5 and "type code" not in kinds(log)
     # An error while typing doesn't repeat what was typed, and isn't retried.
     result, driver, log, asked = run(typing_fails=True)
     assert not asked and kinds(log).count("type name") == 1 and "press enter" not in kinds(log)
