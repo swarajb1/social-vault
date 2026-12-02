@@ -1,6 +1,7 @@
 """Automatic login with your own login file. The username and password are never printed or logged."""
 
 import json
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -13,6 +14,11 @@ from saved_posts.instagram.browser import BLOCKED_PATHS, BLOCKED_TEXT, PAGE_STAT
 USERNAME_FIELD = 'form input[name="email"]'
 PASSWORD_FIELD = 'form input[name="pass"]'
 LOGIN_WAIT_SECONDS = 30  # in total, from sending the form to opening the saved page
+# Instagram's login code page ("Go to your authentication app"), as seen in a real login: one text field in a form.
+CODE_PATHS = ("/accounts/login/two_step_verification", "/auth_platform/codeentry")
+CODE_FIELD = 'form input[type="text"]'
+CODE_TRIES = 5
+CODE_WAIT_SECONDS = 60  # after each code, so 5 minutes in all
 HAS_SITE_MENU = """return !!document.querySelector('svg[aria-label="Settings"], svg[aria-label="Home"]');"""
 
 
@@ -40,11 +46,18 @@ def load(path: Path) -> Credentials | None:
     return Credentials(*values)
 
 
-def _only_visible(driver, selector: str):
+def _on_login_page(path: str) -> bool:
+    return path == "/" or path.startswith("/accounts/login")
+
+
+def _on_code_page(path: str) -> bool:
+    return path.startswith(CODE_PATHS)
+
+
+def _only_visible(driver, selector: str, on_page: Callable[[str], bool] = _on_login_page):
     """Check the address, then return the single visible element. Nothing is typed anywhere else."""
     parts = urlsplit(driver.current_url)
-    on_login_page = parts.path == "/" or parts.path.startswith("/accounts/login")
-    if parts.scheme != "https" or parts.netloc != "www.instagram.com" or not on_login_page:
+    if parts.scheme != "https" or parts.netloc != "www.instagram.com" or not on_page(parts.path):
         raise FormNotFound
     found = [element for element in driver.find_elements(By.CSS_SELECTOR, selector) if element.is_displayed()]
     if len(found) != 1:
@@ -76,12 +89,36 @@ def submit(browser: Browser, credentials: Credentials) -> None:
     step(PASSWORD_FIELD, Keys.ENTER)
 
 
-def wait_after_login(browser: Browser) -> None:
-    """Wait LOGIN_WAIT_SECONDS in total. A rate limit or security message ends the wait at once."""
-    for _ in range(LOGIN_WAIT_SECONDS // 2):
+def on_code_page(driver) -> bool:
+    """True only on Instagram's login code page with a single field for the code."""
+    try:
+        _only_visible(driver, CODE_FIELD, _on_code_page)
+    except FormNotFound:
+        return False
+    return True
+
+
+def enter_code(browser: Browser, code: str) -> None:
+    """Type the code into the code page and send it with Enter. The code is never printed or logged."""
+    driver = browser.driver
+
+    def type_code() -> None:
+        field = _only_visible(driver, CODE_FIELD, _on_code_page)  # checked after the wait, before typing
+        field.clear()  # a refused code may still be in the field
+        field.send_keys(code)
+
+    browser.act(type_code)
+    browser.act(lambda: _only_visible(driver, CODE_FIELD, _on_code_page).send_keys(Keys.ENTER))
+
+
+def wait_after_login(browser: Browser, seconds: int = LOGIN_WAIT_SECONDS, until: Callable | None = None) -> None:
+    """Wait the seconds, or less once until(driver) is true. A rate limit or security message stops the run."""
+    for _ in range(seconds // 2):
         browser.pause(2)
         try:
             text = browser.driver.execute_script(PAGE_STATE)["text"]
+            if until and until(browser.driver):
+                return
         except Exception:  # reading fails while the page is changing
             continue
         if any(message in text for message in BLOCKED_TEXT):

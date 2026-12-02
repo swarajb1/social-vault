@@ -73,12 +73,30 @@ def _start_login(browser: Browser, credentials: login.Credentials | None) -> Non
         _log_in_automatically(browser, credentials)
 
 
-def _finish_login(browser: Browser, credentials: login.Credentials | None) -> None:
-    """Wait 30 seconds in total, then stop unless the page shows you're logged in."""
+def _enter_codes(browser: Browser, ask: Callable[[str], str]) -> None:
+    """Ask for the login code in the terminal and type it in, up to 5 times, waiting a minute after each."""
+    for attempt in range(1, login.CODE_TRIES + 1):
+        code = ask(f"Enter the login code from Instagram (try {attempt} of {login.CODE_TRIES}): ").strip()
+        if code:
+            login.enter_code(browser, code)
+            print(f"Waiting up to {login.CODE_WAIT_SECONDS} seconds for Instagram to accept it.", flush=True)
+            login.wait_after_login(browser, login.CODE_WAIT_SECONDS,
+                                   lambda driver: login.logged_in(driver) or not login.on_code_page(driver))
+        if not login.on_code_page(browser.driver):
+            return  # logged in, or another page that the checks after this handle
+    browser.login_prompted = False  # never logged in, so there is nothing to log out of
+    minutes = login.CODE_TRIES * login.CODE_WAIT_SECONDS // 60
+    raise StopRun(f"Instagram didn't accept a login code within {minutes} minutes. Chrome is closing.")
+
+
+def _finish_login(browser: Browser, credentials: login.Credentials | None, ask: Callable[[str], str] = input) -> None:
+    """Wait 30 seconds in total, ask for a login code if Instagram wants one, then stop unless you're logged in."""
     seconds = login.LOGIN_WAIT_SECONDS
     extra = "" if credentials else " Log in in the Chrome window now."
     print(f"Continuing in {seconds} seconds.{extra}", flush=True)
     login.wait_after_login(browser)
+    if credentials is not None and login.on_code_page(browser.driver):
+        _enter_codes(browser, ask)
     browser.check_page()
     if not login.logged_in(browser.driver):
         raise StopRun(f"You weren't logged in after {seconds} seconds.")
@@ -100,7 +118,7 @@ def log_in(
     remembered = valid_saved_url(url_file.read_text(encoding="utf-8")) if url_file.is_file() else None
     _start_login(browser, credentials)
     if remembered:
-        _finish_login(browser, credentials)
+        _finish_login(browser, credentials, ask)
         browser.open(remembered)
         return remembered
     prompt = "Log in in the Chrome window, open Saved, then All posts, and press Enter here. "

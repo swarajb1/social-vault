@@ -72,7 +72,8 @@ class Browser:
         path = urlsplit(self.driver.current_url).path
         state = self.driver.execute_script(PAGE_STATE, dialogs_only)
         if path.startswith(BLOCKED_PATHS) or state["password"]:
-            raise StopRun("Instagram is showing a login or security page.")
+            box = ", with a password box" if state["password"] else ""
+            raise StopRun(f"Instagram is showing a login or security page: {path}{box}")
         if any(message in state["text"] for message in BLOCKED_TEXT):
             raise StopRun("Instagram is showing a rate limit or security message.")
         if expected_path and path != expected_path:

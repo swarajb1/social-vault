@@ -255,7 +255,8 @@ def check_every_exit_logs_out() -> None:
 
 
 SECRET_NAME, SECRET_PASSWORD = "made-up-user", "made-up-p4ss!"
-FIELDS = {login.USERNAME_FIELD: "name", login.PASSWORD_FIELD: "password"}
+FIELDS = {login.USERNAME_FIELD: "name", login.PASSWORD_FIELD: "password", login.CODE_FIELD: "code"}
+CODE_PAGE = "https://www.instagram.com/accounts/login/two_step_verification?flow=x"
 
 
 class FakeElement:
@@ -265,12 +266,20 @@ class FakeElement:
     def is_displayed(self):
         return True
 
+    def clear(self):
+        self.driver.typed.pop(self.kind, None)
+
     def send_keys(self, text):
         if text != Keys.ENTER:
             self.driver.log.append(("type " + self.kind, None))
             self.driver.typed[self.kind] = text
             if self.driver.typing_fails:
                 raise RuntimeError(f"could not type {text}")
+            return
+        if self.kind == "code":
+            self.driver.log.append(("send code", None))
+            if self.driver.typed.get("code") == self.driver.good_code:
+                self.driver.current_url = "https://www.instagram.com/accounts/onetap/"
             return
         assert self.kind == "password"
         self.driver.log.append(("press enter", None))
@@ -287,7 +296,7 @@ class LoginDriver(FakeDriver):
     def __init__(self, log):
         super().__init__([["a"]], log)
         self.typed, self.accepts, self.typing_fails, self.reply, self.landing = {}, True, False, "", None
-        self.menu, self.code_page = False, None
+        self.menu, self.code_page, self.good_code = False, None, None
 
     def get(self, url):
         super().get(url)
@@ -295,7 +304,8 @@ class LoginDriver(FakeDriver):
         self.state = {"password": "/accounts/login" in url, "text": ""}
 
     def find_elements(self, _by, selector):
-        return [FakeElement(self, FIELDS[selector])]
+        on_code_page = urlsplit(self.current_url).path.startswith(login.CODE_PATHS)
+        return [FakeElement(self, FIELDS[selector])] if on_code_page == (selector == login.CODE_FIELD) else []
 
 
 def check_automatic_login(folder: Path) -> None:
@@ -317,21 +327,28 @@ def check_automatic_login(folder: Path) -> None:
     url_file = folder / "auto_url.txt"
     url_file.write_text(SAVED_URL)
 
-    def run(**setup):
+    def run(codes=(), **setup):
         log: list = []
         driver = LoginDriver(log)
         for name, value in setup.items():
             setattr(driver, name, value)
         browser = Browser(driver, sleep=lambda seconds: log.append(("wait", seconds)))
         asked: list = []
+        replies = iter(codes)
+
+        def ask(prompt):
+            asked.append(prompt)
+            return next(replies, "")
+
         output = io.StringIO()
         with contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
             try:
-                result = saved.log_in(browser, url_file, asked.append, credentials)
+                result = saved.log_in(browser, url_file, ask, credentials)
             except StopRun as error:
                 result = str(error)
-        assert SECRET_PASSWORD not in output.getvalue() + str(result) + str(asked)
-        assert SECRET_NAME not in output.getvalue() + str(result) + str(asked)
+        printed = output.getvalue() + str(result) + str(asked)
+        assert SECRET_PASSWORD not in printed and SECRET_NAME not in printed
+        assert not any(code in printed for code in codes)
         return result, driver, log, asked
 
     result, driver, log, asked = run(menu=True)
@@ -348,9 +365,18 @@ def check_automatic_login(folder: Path) -> None:
     assert "login or security" in result and not asked
     assert kinds(log).count("press enter") == 1 and kinds(log).count("open") == 1
     assert sum(value for kind, value in log if kind == "wait" and value == 2) == 30
-    # A code page with no password box or menu isn't treated as logged in.
-    result, driver, log, asked = run(accepts=False, code_page="https://www.instagram.com/auth_platform/codeentry/")
-    assert "weren't logged in" in result and kinds(log).count("open") == 1
+    # A login code page: the code is asked for in the terminal and typed in. The second code is accepted.
+    result, driver, log, asked = run(("111111", " 222222 "), accepts=False, code_page=CODE_PAGE, good_code="222222")
+    assert result == SAVED_URL and len(asked) == 2 and "try 2 of 5" in asked[1]
+    assert kinds(log) == ["open", "type name", "type password", "press enter"] + ["type code", "send code"] * 2 + ["open"]
+    assert driver.typed["code"] == "222222"
+    # Every code refused: 5 tries with a minute's wait after each, then stop without trying to log out.
+    result, driver, log, asked = run(("901234", "912345", "923456", "934567", "945678"), accepts=False, code_page=CODE_PAGE)
+    assert "within 5 minutes" in result and len(asked) == 5 and kinds(log).count("send code") == 5
+    assert sum(value for kind, value in log if kind == "wait" and value == 2) == 30 + 5 * 60
+    # An empty answer types nothing and counts as a try.
+    result, driver, log, asked = run(accepts=False, code_page=CODE_PAGE)
+    assert "within 5 minutes" in result and len(asked) == 5 and "type code" not in kinds(log)
     # An error while typing doesn't repeat what was typed, and isn't retried.
     result, driver, log, asked = run(typing_fails=True)
     assert not asked and kinds(log).count("type name") == 1 and "press enter" not in kinds(log)
