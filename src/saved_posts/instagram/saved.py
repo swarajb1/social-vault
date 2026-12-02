@@ -7,7 +7,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from saved_posts.instagram import login
-from saved_posts.instagram.browser import BLOCKED_PATHS, Browser, StopRun
+from saved_posts.instagram.browser import BLOCKED_PATHS, READY_STATE, Browser, StopRun
 
 LOGIN_URL = "https://www.instagram.com/accounts/login/"
 HOME_URL = "https://www.instagram.com/"
@@ -91,12 +91,23 @@ def _enter_codes(browser: Browser, ask: Callable[[str], str]) -> None:
     raise StopRun(f"Instagram didn't accept any of {login.CODE_TRIES} login codes. Chrome is closing.")
 
 
+def _code_page_loaded(driver) -> bool:
+    return login.on_code_page(driver) and driver.execute_script(READY_STATE) == "complete"
+
+
 def _finish_login(browser: Browser, credentials: login.Credentials | None, ask: Callable[[str], str] = input) -> None:
-    """Wait 30 seconds in total, ask for a login code if Instagram wants one, then stop unless you're logged in."""
+    """Wait for the login, ask for a login code if Instagram wants one, then stop unless you're logged in.
+
+    With your login file, the wait ends once you're logged in or the code page has loaded. Without it, you log in
+    yourself in Chrome, so it is always the full 30 seconds.
+    """
     seconds = login.LOGIN_WAIT_SECONDS
-    extra = "" if credentials else " Log in in the Chrome window now."
-    print(f"Continuing in {seconds} seconds.{extra}", flush=True)
-    login.wait_after_login(browser)
+    if credentials:
+        print(f"Waiting up to {seconds} seconds for the login or the login code page.", flush=True)
+        login.wait_after_login(browser, until=lambda driver: login.logged_in(driver) or _code_page_loaded(driver))
+    else:
+        print(f"Continuing in {seconds} seconds. Log in in the Chrome window now.", flush=True)
+        login.wait_after_login(browser)
     if credentials is not None and login.on_code_page(browser.driver):
         _enter_codes(browser, ask)
     browser.check_page()

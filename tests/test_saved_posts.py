@@ -355,10 +355,11 @@ def check_automatic_login(folder: Path) -> None:
     assert result == SAVED_URL and not asked
     assert driver.typed == {"name": SECRET_NAME, "password": SECRET_PASSWORD}
     assert kinds(log) == ["open", "type name", "type password", "press enter", "open"]
-    # 5 to 10 seconds between the login form steps. After Enter, 30 seconds, then 5 to 10 more before the saved page.
+    # 5 to 10 seconds between the login form steps. After Enter, the wait ends at the first read that shows the login,
+    # then 5 to 10 more before the saved page.
     positions = [n for n, (kind, _) in enumerate(log) if kind not in ("wait", "load check")]
     gaps = [sum(value for kind, value in log[a + 1 : b] if kind == "wait") for a, b in zip(positions, positions[1:])]
-    assert all(5 <= gap <= 10 for gap in gaps[:3]) and 35 <= gaps[3] <= 40 and login.LOGIN_WAIT_SECONDS == 30
+    assert all(5 <= gap <= 10 for gap in gaps[:3]) and 7 <= gaps[3] <= 12 and login.LOGIN_WAIT_SECONDS == 30
 
     # Wrong password or two-factor: one attempt, 30 seconds, then stop without opening the saved page.
     result, driver, log, asked = run(accepts=False)
@@ -370,10 +371,11 @@ def check_automatic_login(folder: Path) -> None:
     assert result == SAVED_URL and len(asked) == 2 and "try 2 of 5" in asked[1]
     assert kinds(log) == ["open", "type name", "type password", "press enter"] + ["type code", "send code"] * 2 + ["open"]
     assert driver.typed["code"] == "222222"
-    # Every code refused: asked again after a 10 second check, 5 tries, then stop without trying to log out.
+    # Every code refused: the code page ends the login wait at the first read; each code gets a 10 second check,
+    # 5 tries, then stop without trying to log out.
     result, driver, log, asked = run(("901234", "912345", "923456", "934567", "945678"), accepts=False, code_page=CODE_PAGE)
     assert "any of 5 login codes" in result and len(asked) == 5 and kinds(log).count("send code") == 5
-    assert sum(value for kind, value in log if kind == "wait" and value == 2) == 30 + 5 * 10
+    assert sum(value for kind, value in log if kind == "wait" and value == 2) == 2 + 5 * 10
     # An empty answer types nothing and counts as a try.
     result, driver, log, asked = run(accepts=False, code_page=CODE_PAGE)
     assert "any of 5 login codes" in result and len(asked) == 5 and "type code" not in kinds(log)
