@@ -212,7 +212,7 @@ Results go to `private_data/saved-posts/instagram/unsave_log.jsonl`, one line ea
 | `available` | blank | blank | Downloaded; no finished unsave recorded |
 | `failed` | blank | blank | Download failed |
 
-They're updated when an unsave run starts and ends, including a stopped run. If a run is killed, the next one fills them in. A downloaded post without a row gets one; a post never downloaded doesn't. The download command keeps these columns. A file the app doesn't understand stops the run before Chrome opens. `PREVIEW=1` changes nothing. **Don't run the download and unsave commands at the same time:** both rewrite this file, and it isn't locked.
+They're updated when an unsave run starts and ends, including a stopped run. If a run is killed, the next one fills them in. A downloaded post without a row gets one; a post never downloaded doesn't. The download command keeps these columns. A file the app doesn't understand stops the run before Chrome opens. `PREVIEW=1` changes nothing. `insta-saved-download` and `insta-unsave` can run at the same time: each change to this file waits for a lock (`.status.csv.lock` next to it), reads the file again and only then writes, so neither undoes the other. `insta-login-download` still runs on its own, as above.
 
 - "Downloaded" means the recorded files are present. It doesn't show that they open or play, or that a carousel download has every item in the live post.
 - Saving a post again may not restore its place or collections.

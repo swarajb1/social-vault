@@ -295,7 +295,7 @@ def check_marks(folder: Path) -> None:
     assert list(again.rows) == ["a", "-b"] and again.get("a")["status"] == "available"
     marks.mark("c", "x", "failed", "=cmd\nsecond line")
     assert Marks(path).get("c")["reason"] == "'=cmd second line"
-    assert [p.name for p in path.parent.iterdir()] == ["status.csv"]
+    assert sorted(p.name for p in path.parent.iterdir()) == [".status.csv.lock", "status.csv"]
 
     # A file the app doesn't understand is refused and left alone.
     # A file from before the unsave columns is accepted and gains them at the next write.
@@ -312,6 +312,14 @@ def check_marks(folder: Path) -> None:
     # A later download mark keeps them.
     reread.mark("old", "https://www.instagram.com/p/old/", "available")
     assert Marks(path).get("old")["unsave"] == "unsaved" and Marks(path).get("old")["unsave_at"] == "T1"
+    # A download and an unsave run with their own copies: each change starts from the file, so nothing is lost.
+    download, unsave = Marks(path), Marks(path)
+    download.mark("x", "https://www.instagram.com/p/x/", "failed", "r")
+    unsave.set_unsaves([("old", "not_saved", "T3")])
+    download.mark("z", "https://www.instagram.com/p/z/", "available")
+    final = Marks(path)
+    assert final.get("x")["status"] == "failed" and final.get("z")["status"] == "available"
+    assert final.get("old")["unsave"] == "not_saved" and final.get("new")["unsave"] == "not_saved"
 
     good_header = "post_id,link,status,reason,checked_at\n"
     new_header = "post_id,link,status,reason,checked_at,unsave,unsave_at\n"

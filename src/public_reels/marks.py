@@ -4,8 +4,11 @@ The unsave columns are filled by saved posts mode from its own log.
 """
 
 import csv
+import fcntl
 import os
 import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -51,16 +54,22 @@ class Completed:
 
 
 class Marks:
-    """One row per post ID, rewritten safely after every change."""
+    """One row per post ID, rewritten safely after every change.
+
+    Each change locks the file, reads it again and writes it, so a download and an unsave run can share it.
+    """
 
     def __init__(self, path: Path) -> None:
         self.path = path
-        self.rows: dict[str, dict] = {}
-        if not path.exists():
-            return
+        self.rows = self._read()
+
+    def _read(self) -> dict[str, dict]:
+        rows: dict[str, dict] = {}
+        if not self.path.exists():
+            return rows
         # An unexpected file is refused rather than overwritten.
         try:
-            with path.open(newline="", encoding="utf-8-sig") as file:
+            with self.path.open(newline="", encoding="utf-8-sig") as file:
                 reader = csv.DictReader(file, strict=True)
                 if reader.fieldnames not in (HEADER, DOWNLOAD_COLUMNS):
                     raise ValueError(f"expected the columns {', '.join(HEADER)}")
@@ -71,41 +80,53 @@ class Marks:
                     row = {**dict.fromkeys(UNSAVE_COLUMNS, ""), **row}
                     if row["unsave"] not in UNSAVE_VALUES:
                         raise ValueError(f"line {reader.line_num} is not a valid row")
-                    self.rows[row["post_id"]] = row
+                    rows[row["post_id"]] = row
         except csv.Error as error:
             raise ValueError(str(error)) from error
+        return rows
+
+    @contextmanager
+    def _locked(self) -> Iterator[None]:
+        """Hold the file's lock and start from what is on disk now. The lock ends with the process at the latest."""
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with open(self.path.parent / f".{self.path.name}.lock", "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)  # waits while another command writes
+            self.rows = self._read()
+            yield
 
     def get(self, post_id: str) -> dict | None:
         return self.rows.get(post_id)
 
     def mark(self, post_id: str, link: str, status: str, reason: str = "") -> None:
-        old = self.rows.get(post_id, {})
-        self.rows[post_id] = {
-            "post_id": post_id,
-            "link": link,
-            "status": status,
-            "reason": csv_safe(" ".join(reason.split())),
-            "checked_at": datetime.now(timezone.utc).isoformat(),
-            **{column: old.get(column, "") for column in UNSAVE_COLUMNS},
-        }
-        self._write()
+        with self._locked():
+            old = self.rows.get(post_id, {})
+            self.rows[post_id] = {
+                "post_id": post_id,
+                "link": link,
+                "status": status,
+                "reason": csv_safe(" ".join(reason.split())),
+                "checked_at": datetime.now(timezone.utc).isoformat(),
+                **{column: old.get(column, "") for column in UNSAVE_COLUMNS},
+            }
+            self._write()
 
     def set_unsaves(self, results: list[tuple[str, str, str]]) -> int:
         """Record (post ID, "unsaved" or "not_saved", time) for downloaded posts. Return how many rows changed."""
         changed = 0
-        for post_id, result, when in results:
-            row = self.rows.get(post_id)
-            if row and (row["status"], row["unsave"], row["unsave_at"]) == (AVAILABLE, result, when):
-                continue
-            if not row or row["status"] != AVAILABLE:  # downloaded, though this file didn't say so yet
-                link = row["link"] if row else f"https://www.instagram.com/p/{post_id}/"
-                row = {"post_id": post_id, "link": link, "status": AVAILABLE, "reason": "",
-                       "checked_at": datetime.now(timezone.utc).isoformat()}
-                self.rows[post_id] = row
-            row.update(unsave=result, unsave_at=csv_safe(when))
-            changed += 1
-        if changed:
-            self._write()
+        with self._locked():
+            for post_id, result, when in results:
+                row = self.rows.get(post_id)
+                if row and (row["status"], row["unsave"], row["unsave_at"]) == (AVAILABLE, result, when):
+                    continue
+                if not row or row["status"] != AVAILABLE:  # downloaded, though this file didn't say so yet
+                    link = row["link"] if row else f"https://www.instagram.com/p/{post_id}/"
+                    row = {"post_id": post_id, "link": link, "status": AVAILABLE, "reason": "",
+                           "checked_at": datetime.now(timezone.utc).isoformat()}
+                    self.rows[post_id] = row
+                row.update(unsave=result, unsave_at=csv_safe(when))
+                changed += 1
+            if changed:
+                self._write()
         return changed
 
     def _write(self) -> None:
