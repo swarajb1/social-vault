@@ -11,7 +11,6 @@ from saved_posts.unsave import UnsaveLog
 POST_URL = "https://www.instagram.com/p/{}/"
 BUTTON_READS = 10  # two seconds apart
 MAX_SKIPPED_IN_A_ROW = 3
-UNSAVE_PAUSE_SECONDS = (10, 14)  # random wait between unsave actions, average 12
 
 _PAGE_POST = """
 const match = location.pathname.match(/\\/(?:p|reel|reels)\\/([A-Za-z0-9_-]+)(?:\\/|$)/);
@@ -98,7 +97,6 @@ def unsaver(
 ) -> Callable[[str], None]:
     """Unsave one post per call. Stop at the first unconfirmed unsave, or when pages keep looking wrong."""
     skipped = 0
-    browser.pause_seconds = UNSAVE_PAUSE_SECONDS
 
     def unsave(post_id: str) -> None:
         nonlocal skipped

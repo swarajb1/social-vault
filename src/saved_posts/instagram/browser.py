@@ -17,7 +17,9 @@ from urllib.parse import urlsplit
 
 from selenium import webdriver
 
-PAUSE_SECONDS = (10, 20)
+PAUSE_SECONDS = (5, 10)  # random wait between actions, counted from when the page has loaded
+LOAD_READS = 60  # half a second apart: 30 seconds for a page to finish loading
+READY_STATE = "return document.readyState;"
 BLOCKED_PATHS = ("/accounts/login", "/accounts/suspended", "/challenge", "/checkpoint")
 # These messages haven't been seen in a real run. The page checks above don't depend on them.
 BLOCKED_TEXT = ("try again later", "please wait a few minutes before you try again", "suspicious activity")
@@ -41,22 +43,26 @@ class Browser:
         self._sleep = sleep
         self._has_acted = False
         self.login_prompted = False  # from here on, every handled exit tries to log out
-        self.pause_seconds = PAUSE_SECONDS  # (low, high) random wait between actions
 
     def pause(self, seconds: float) -> None:
         """Wait before reading the page again. This isn't an action."""
         self._sleep(seconds)
 
-    def waited(self) -> None:
-        """A longer wait has just passed, so the next action doesn't add its own."""
-        self._has_acted = False
-
     def act(self, action: Callable):
-        """Every action on the page goes through here, so consecutive actions are pause_seconds apart."""
+        """Every action on the page goes through here: after the first, wait for the page to load, then pause."""
         if self._has_acted:
-            self._sleep(random.uniform(*self.pause_seconds))
+            self._wait_for_load()
+            self._sleep(random.uniform(*PAUSE_SECONDS))
         self._has_acted = True
         return action()
+
+    def _wait_for_load(self) -> None:
+        """Wait until the page has fully loaded. Scripts may still add posts after that."""
+        for _ in range(LOAD_READS):
+            if self.driver.execute_script(READY_STATE) == "complete":
+                return
+            self._sleep(0.5)
+        raise StopRun("An Instagram page didn't finish loading in 30 seconds.")
 
     def open(self, url: str) -> None:
         self.act(lambda: self.driver.get(url))

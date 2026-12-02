@@ -139,7 +139,7 @@ def _walk_saved(max_scrolls: int, found) -> bool:
 
     def work(browser: Browser, credentials: login.Credentials | None) -> None:
         url = saved.log_in(browser, SAVED_URL, credentials=credentials)
-        print("Reading your saved posts. There are 10 to 20 seconds between actions.", flush=True)
+        print("Reading your saved posts. Each action waits for the page to load, then 5 to 10 seconds.", flush=True)
         count, ended = saved.collect(browser, url.removeprefix("https://www.instagram.com"), max_scrolls, found)
         more = "No new posts in the last scrolls." if ended else "Stopped at the scroll limit. SCROLLS=all reads on."
         print(f"Read {count} saved posts. {more}")

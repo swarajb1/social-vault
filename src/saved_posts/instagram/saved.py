@@ -57,7 +57,7 @@ def post_id(link: str) -> str | None:
 
 def _log_in_automatically(browser: Browser, credentials: login.Credentials) -> None:
     """One attempt, never repeated."""
-    print("Logging in automatically. There are 5 to 9 seconds between actions.", flush=True)
+    print("Logging in automatically. Each action waits for the page to load, then 5 to 10 seconds.", flush=True)
     try:
         login.submit(browser, credentials)
     except StopRun:

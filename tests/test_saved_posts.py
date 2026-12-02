@@ -20,7 +20,7 @@ from public_reels.marks import Completed, Marks
 from public_reels.store import Store
 from saved_posts import cli
 from saved_posts.instagram import login, post, saved
-from saved_posts.instagram.browser import PAGE_STATE, Browser, StopRun
+from saved_posts.instagram.browser import PAGE_STATE, PAUSE_SECONDS, READY_STATE, Browser, StopRun
 from saved_posts.unsave import UnsaveLog, open_history, pick_links, verdict
 
 SAVED_URL = "https://www.instagram.com/someuser/saved/all-posts/"
@@ -38,12 +38,17 @@ class FakeDriver:
         # For logout. log_out_buttons and signs_out let a check break one step.
         self.menu, self.menu_open, self.signed_out = True, False, False
         self.log_out_buttons, self.signs_out = 1, True
+        self.loading = 0  # how many more load checks say the page is still loading
 
     def get(self, url: str) -> None:
         self.log.append(("open", url))
         self.current_url = url
 
     def execute_script(self, script: str, *arguments):
+        if script == READY_STATE:
+            self.log.append(("load check", self.loading))
+            self.loading = max(self.loading - 1, 0)
+            return "loading" if self.log[-1][1] else "complete"
         if script == PAGE_STATE:
             return self.state
         if script == saved.LOGIN_STATE:
@@ -93,12 +98,25 @@ def check_pacing_and_collect() -> None:
     count, ended = saved.collect(browser, SAVED_PATH, 0, found.append)
     # Every post once and in order, although the page drops old ones.
     assert found == list("abcdefgh") and count == 8 and ended
-    actions = [kind for kind, _ in log if kind != "wait"]
+    actions = kinds(log)
     waits = [value for kind, value in log if kind == "wait"]
-    assert all(10 <= value <= 20 for value in waits)
-    # A wait sits between every two consecutive actions.
-    assert all(first[0] == "wait" or second[0] == "wait" for first, second in zip(log, log[1:]))
+    assert PAUSE_SECONDS == (5, 10) and all(5 <= value <= 10 for value in waits)
+    # Between every two consecutive actions: a load check, then a wait.
+    steps = [kind for kind, _ in log]
+    for n, kind in enumerate(steps[1:], 1):
+        if kind not in ("wait", "load check"):
+            assert steps[n - 2 : n] == ["load check", "wait"], steps[n - 2 : n]
     assert len(actions) == 5 + saved.QUIET_SCROLLS and len(waits) >= len(actions) - 1
+
+    # A page still loading: the pause starts only once it has loaded. One that never loads stops the run.
+    browser, driver, log = fake_browser()
+    browser.act(lambda: None)
+    driver.loading = 2
+    browser.act(lambda: log.append(("act", None)))
+    assert [kind for kind, _ in log] == ["load check", "wait", "load check", "wait", "load check", "wait", "act"]
+    assert [value for kind, value in log if kind == "wait"][:2] == [0.5, 0.5] and 5 <= log[-2][1] <= 10
+    driver.loading = 1000
+    stops(lambda: browser.act(lambda: None), "didn't finish loading")
 
     browser, _, log = fake_browser(batches)
     found.clear()
@@ -137,15 +155,15 @@ def end(browser: Browser) -> bool:
 
 
 def kinds(log: list) -> list[str]:
-    return [kind for kind, _ in log if kind != "wait"]
+    return [kind for kind, _ in log if kind not in ("wait", "load check")]
 
 
 def check_logout() -> None:
     browser, driver, log = signed_in_browser()
     browser.act(lambda: None)  # an earlier action, so every logout action must wait
     assert end(browser) and kinds(log) == ["menu", "log out"]
-    assert [kind for kind, _ in log][:4] == ["wait", "menu", "wait", "log out"]
-    assert all(10 <= value <= 20 for kind, value in log if kind == "wait" and value > 2)
+    assert [kind for kind, _ in log][:6] == ["load check", "wait", "menu", "load check", "wait", "log out"]
+    assert all(5 <= value <= 10 for kind, value in log if kind == "wait" and value > 2)
 
     # Never prompted to log in, or still on the login page: nothing to do.
     browser, driver, log = fake_browser()
@@ -320,11 +338,10 @@ def check_automatic_login(folder: Path) -> None:
     assert result == SAVED_URL and not asked
     assert driver.typed == {"name": SECRET_NAME, "password": SECRET_PASSWORD}
     assert kinds(log) == ["open", "type name", "type password", "press enter", "open"]
-    # 5 to 9 seconds between the first actions. After Enter, exactly 30 seconds in total before the saved page.
-    positions = [n for n, (kind, _) in enumerate(log) if kind != "wait"]
-    gaps = [sum(value for _, value in log[a + 1 : b]) for a, b in zip(positions, positions[1:])]
-    assert all(5 <= gap <= 9 for gap in gaps[:3]) and gaps[3] == login.LOGIN_WAIT_SECONDS == 30
-    assert login.LOGIN_PAUSE_SECONDS == (5, 9)
+    # 5 to 10 seconds between the login form steps. After Enter, 30 seconds, then 5 to 10 more before the saved page.
+    positions = [n for n, (kind, _) in enumerate(log) if kind not in ("wait", "load check")]
+    gaps = [sum(value for kind, value in log[a + 1 : b] if kind == "wait") for a, b in zip(positions, positions[1:])]
+    assert all(5 <= gap <= 10 for gap in gaps[:3]) and 35 <= gaps[3] <= 40 and login.LOGIN_WAIT_SECONDS == 30
 
     # Wrong password or two-factor: one attempt, 30 seconds, then stop without opening the saved page.
     result, driver, log, asked = run(accepts=False)
@@ -381,7 +398,8 @@ def check_addresses_and_login(folder: Path) -> None:
     with contextlib.redirect_stdout(io.StringIO()):
         assert saved.log_in(browser, url_file, no_prompt) == SAVED_URL
     assert [value for kind, value in log if kind == "open"] == [saved.LOGIN_URL, SAVED_URL]
-    assert [value for kind, value in log if kind == "wait"] == [2] * 15
+    waits = [value for kind, value in log if kind == "wait"]
+    assert waits[:15] == [2] * 15 and len(waits) == 16 and 5 <= waits[15] <= 10
     # Still on the login page after the wait: stop without opening anything else.
     # The same for a page that has no password box but doesn't show a login either.
     for moves, message in ((False, "login or security"), (True, "weren't logged in")):
@@ -413,6 +431,8 @@ class PostDriver(FakeDriver):
         self.shown = self.server[self.post]
 
     def execute_script(self, script, *arguments):
+        if script == READY_STATE:
+            return "complete"
         if script == PAGE_STATE:
             return {"password": self.state["password"],
                     "text": self.popup if arguments[0] else self.state["text"] + self.popup}
@@ -473,11 +493,11 @@ def check_unsave_posts(folder: Path) -> None:
     done = [kind for kind, value in actions if kind != "wait"]
     assert done == ["open", "click", "reload"] * 2
     assert [value for kind, value in actions if kind == "open"] == [post.POST_URL.format(i) for i in "ab"]
-    # 10 to 14 seconds between every two actions; the 2 second waits only read the page.
+    # 5 to 10 seconds between every two actions; the 2 second waits only read the page.
     positions = [n for n, (kind, _) in enumerate(actions) if kind != "wait"]
     for first, second in zip(positions, positions[1:]):
-        assert sum(1 for _, value in actions[first + 1 : second] if 10 <= value <= 14) == 1
-        assert not any(14 < value for _, value in actions[first + 1 : second])
+        assert sum(1 for _, value in actions[first + 1 : second] if 5 <= value <= 10) == 1
+        assert not any(10 < value for _, value in actions[first + 1 : second])
 
     # Already not saved: nothing clicked.
     message, _, actions, results, _ = unsave_run(folder, {"a": "not_saved"})
@@ -527,7 +547,7 @@ def check_unsave_posts(folder: Path) -> None:
 
     # Unsaved by someone else during the wait: nothing clicked.
     def changed(driver, seconds):
-        if seconds >= 10:
+        if seconds >= 5:
             driver.shown = "not_saved"
 
     message, _, actions, results, _ = unsave_run(folder, {"a": "saved"}, on_wait=changed)
@@ -539,7 +559,7 @@ def check_unsave_posts(folder: Path) -> None:
 
     # Ctrl-C after the click is still recorded.
     def interrupt(driver, seconds):
-        if seconds >= 10 and driver.shown == "not_saved":
+        if seconds >= 5 and driver.shown == "not_saved":
             raise KeyboardInterrupt
 
     message, _, actions, results, _ = unsave_run(folder, {"a": "saved"}, on_wait=interrupt)
