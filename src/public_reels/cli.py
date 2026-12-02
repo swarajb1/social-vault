@@ -108,11 +108,11 @@ def download(links_path: Path = LINKS) -> int:
     session = SessionCsv(DOWNLOADS / "sessions")
     failures = 0
     pause = False  # an already saved post makes no request, so nothing to wait after
-    for number, link in links:
+    for count, (number, link) in enumerate(links, 1):
         if pause:
             time.sleep(DOWNLOAD_PAUSE_SECONDS)
         pause = True
-        where = _where(number, _instagram_id(link))
+        where = f"[{count}/{len(links)}] {_where(number, _instagram_id(link))}"
         try:
             record, downloaded = save_post(link, store)
             pause = downloaded
@@ -232,27 +232,30 @@ def run_saved(
             on_available(post_id)
         return True
 
+    # New links go first, then failed ones tried longest ago, so retries can't get stuck on the same few.
+    pending.sort(key=lambda entry: last_failure(marks, entry[1]))
+    batch = pending[:limit] if limit else pending
+    total = len(saved) + len(batch)
+
     failures = downloaded = already = 0
-    for number, post_id, link, record in saved:  # no network, so no pause and no limit
-        print(f"{_where(number, post_id)}: already saved: {_saved_text(record)}", flush=True)
+    for count, (number, post_id, link, record) in enumerate(saved, 1):  # no network, so no pause and no limit
+        print(f"[{count}/{total}] {_where(number, post_id)}: already saved: {_saved_text(record)}", flush=True)
         if finish(post_id, link, record):
             already += 1
         else:
             failures += 1
 
-    # New links go first, then failed ones tried longest ago, so retries can't get stuck on the same few.
-    pending.sort(key=lambda entry: last_failure(marks, entry[1]))
-    batch = pending[:limit] if limit else pending
     attempted = in_a_row = 0
     stopped = ""
-    for number, post_id, link in batch:
+    for count, (number, post_id, link) in enumerate(batch, len(saved) + 1):
+        where = f"[{count}/{total}] {_where(number, post_id)}"
         if attempted:
             time.sleep(random.uniform(*pause_seconds))
         attempted += 1
         try:
             record, fresh = fetch(link, store, redo_empty=True)
         except ERRORS as error:
-            print(f"{_where(number, post_id)}: failed: {error}", file=sys.stderr, flush=True)
+            print(f"{where}: failed: {error}", file=sys.stderr, flush=True)
             if any(sign in str(error) for sign in stop_signs):
                 stopped = "Instagram is limiting requests. That link was not marked. Wait before running again."
                 break
@@ -261,7 +264,7 @@ def run_saved(
             marks.mark(post_id, link, FAILED, f"{reason_prefix}{error}")
             on_marked(post_id)
         else:
-            print(f"{_where(number, post_id)}: downloaded: {_saved_text(record)}", flush=True)
+            print(f"{where}: downloaded: {_saved_text(record)}", flush=True)
             if finish(post_id, link, record, fresh):
                 downloaded += 1
                 in_a_row = 0

@@ -196,8 +196,8 @@ def unsave(limit: int, preview: bool) -> int:
         print(f"{len(ready)} posts in {LINKS} and {STATUS.name} are downloaded and not yet unsaved. "
               f"This run covers {len(batch)}.")
         if preview:
-            for post_id in batch:
-                print(post.POST_URL.format(post_id))
+            for count, post_id in enumerate(batch, 1):
+                print(f"[{count}/{len(batch)}] {post.POST_URL.format(post_id)}")
             print("Preview only. Chrome wasn't opened and nothing changed.")
             return 0
         if not _sync_status(history, log):  # before Chrome, so a bad status file stops the run early
@@ -210,7 +210,7 @@ def unsave(limit: int, preview: bool) -> int:
 
         def report(post_id: str, result: str) -> None:
             results[result] += 1
-            print(f"{post_id}: {RESULTS[result]}", flush=True)
+            print(f"[{results.total()}/{len(batch)}] {post_id}: {RESULTS[result]}", flush=True)
 
         def work(browser: Browser, credentials: login.Credentials | None) -> None:
             saved.sign_in(browser, credentials)
@@ -291,8 +291,8 @@ def download(links_path: Path | None, limit: int, preview: bool) -> int:
     kind = "marked failed and not downloaded" if links_path is None else "not downloaded or not yet unsaved"
     print(f"{len(ready)} posts in {links_path or STATUS} are {kind}. This run covers {len(batch)}.")
     if preview:
-        for _, link, downloaded in batch:
-            print(f"{link}  (unsave only)" if downloaded else link)
+        for count, (_, link, downloaded) in enumerate(batch, 1):
+            print(f"[{count}/{len(batch)}] {link}{'  (unsave only)' if downloaded else ''}")
         print("Preview only. Chrome wasn't opened and nothing changed.")
         return 0
     if not batch:
