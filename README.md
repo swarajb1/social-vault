@@ -63,6 +63,7 @@ Run these from the project root:
 | `make insta-login-download` | [**Logs in**, downloads, then **unsaves**](#downloading-while-logged-in) saved links that failed in public mode, or those in another links file |
 | `make insta-collect` | [Adds your saved post links](#saved-posts-mode) to the saved links file |
 | `make insta-unsave` | [**Unsaves**](#unsaving) posts you've downloaded, link by link. `PREVIEW=1` only lists them. |
+| `make insta-unsave-list` | Lists every downloaded link still to [unsave](#unsaving). Opens no Chrome and changes nothing. |
 | `make test` | Runs the offline checks |
 
 The `insta-login-download`, `insta-collect` and `insta-unsave` commands run the `saved-posts` mode. The others run `public-reels`. If you call `poetry run public-reels download` directly, run it from the project root, because the app looks for `private_data/links.txt` and `downloads/` in the current folder.
