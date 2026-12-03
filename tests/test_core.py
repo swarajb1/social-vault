@@ -423,26 +423,17 @@ def check_saved_run(folder: Path) -> None:
         run()
         assert tried == [] and set(statuses().values()) == {"available"} and len(statuses()) == 4
 
-        # Five failures in a row stop the run. Retries then start with the ones tried longest ago.
+        # Failures in a row don't stop the run. Retries then start with the ones tried longest ago.
         status.unlink()
         ids = [f"x{n}" for n in range(8)]
         broken.update(dict.fromkeys(ids, "restricted"))
         write_links(ids)
         code, text = run(limit=0)
-        assert code == 1 and tried == ids[:5] and "5 links failed in a row" in text and "3 not tried yet" in text
-        run(limit=0)
-        assert tried == ids[5:]
+        assert code == 1 and tried == ids and "in a row" not in text and "not tried yet" not in text
         run(limit=5, retry=True)
         assert tried == ids[:5]
         run(limit=5, retry=True)
         assert tried == ids[5:] + ids[:2]
-
-        # A success resets the count.
-        status.unlink()
-        del broken["x4"]
-        write_links(ids)
-        run(limit=0)
-        assert tried == ids
 
         # A rate limit stops at once and leaves that link unmarked.
         status.unlink()

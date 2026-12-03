@@ -121,7 +121,7 @@ Each post is marked in `status.csv` next to the links file:
 - The status file is replaced safely after each mark. If the app can't read it, the run stops without changing it. Close it in spreadsheet apps before a run, and don't save over it from one.
 - `LIMIT` counts links the app tries to download. Posts already saved don't count, but they're added to the run's description CSV.
 - There's a 5 second pause between download attempts, the same as `make download`.
-- The run stops after 5 failures in a row, or when it recognises a rate limit. A rate-limited link isn't marked. The rate limit messages haven't been seen in a real run.
+- Failed links don't stop the run; it stops only when it recognises a rate limit. A rate-limited link isn't marked. The rate limit messages haven't been seen in a real run.
 - Links marked `failed` are taken from the status file. They're skipped until you use `RETRY=1`, or until [`insta-login-download`](#downloading-while-logged-in) tries them with your login. Retries try new links first, then the ones that failed longest ago.
 - A post with a missing or zero byte file is downloaded again once you add its link back to the links file.
 - The command ends with an error if any link failed.

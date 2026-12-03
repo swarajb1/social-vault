@@ -634,7 +634,7 @@ def check_unsave_command(folder: Path) -> None:
     before = database.read_bytes()
     with contextlib.closing(open_history(database)) as history:
         ready, notes = pick_links(history, links.read_text().split("\n"), log.done())
-    assert ready == ["first", "second"] and len(notes) == 1 and notes[0].startswith("gone: stays saved: missing")
+    assert ready == ["first", "second"] and len(notes) == 1 and notes[0].startswith("https://www.instagram.com/p/gone/: stays saved: missing")
 
     originals = cli.HISTORY, cli.LINKS, cli.UNSAVE_LOG, cli.STATUS, cli.LOGIN_FILE, cli.chrome, cli.Browser
     cli.HISTORY, cli.LINKS, cli.UNSAVE_LOG, cli.LOGIN_FILE = database, links, log_file, folder / "no-login.json"
@@ -924,7 +924,7 @@ def check_login_download(folder: Path) -> None:
         assert code == 1 and tried == ["old", "recent"] and waits == [20] and ends == [True]
         assert steps() == [("fetch", "recent"), ("open", "recent"), ("click", "recent")]
         assert Marks(status).get("old")["reason"] == "Logged in: gone" and unsave_column("old") == ""
-        assert unsave_column("recent") == "unsaved" and "recent: unsaved" in text
+        assert unsave_column("recent") == "unsaved" and "https://www.instagram.com/p/recent/: unsaved" in text
         assert Completed(cli.COMPLETED).known == {"recent"} and ",logged_in," in cli.COMPLETED.read_text()
 
         # A failed CSV write means no unsave.

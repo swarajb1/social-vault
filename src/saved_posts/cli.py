@@ -210,7 +210,7 @@ def unsave(limit: int, preview: bool) -> int:
 
         def report(post_id: str, result: str) -> None:
             results[result] += 1
-            print(f"[{results.total()}/{len(batch)}] {post_id}: {RESULTS[result]}", flush=True)
+            print(f"[{results.total()}/{len(batch)}] {post.POST_URL.format(post_id)}: {RESULTS[result]}", flush=True)
 
         def work(browser: Browser, credentials: login.Credentials | None) -> None:
             saved.sign_in(browser, credentials)
@@ -253,7 +253,7 @@ def _to_handle(
         except ValueError:
             platform = post_id = None
         if platform != "instagram":
-            print(f"Line {number}: skipped, not a supported Instagram link", file=sys.stderr)
+            print(f"Line {number} ({link}): skipped, not a supported Instagram link", file=sys.stderr)
             continue
         if post_id in seen:
             continue
@@ -308,7 +308,7 @@ def download(links_path: Path | None, limit: int, preview: bool) -> int:
 
     def report(post_id: str, result: str) -> None:
         results[result] += 1
-        print(f"{post_id}: {RESULTS[result]}", flush=True)
+        print(f"{post.POST_URL.format(post_id)}: {RESULTS[result]}", flush=True)
 
     with closing(history):
         if not _sync_status(history, log):

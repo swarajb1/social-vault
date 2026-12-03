@@ -26,7 +26,6 @@ DOWNLOAD_PAUSE_SECONDS = 5
 # For saved links, where the list can be long.
 DEFAULT_LIMIT = 10
 PAUSE_SECONDS = (DOWNLOAD_PAUSE_SECONDS, DOWNLOAD_PAUSE_SECONDS)
-MAX_FAILURES_IN_A_ROW = 5
 RATE_LIMIT_SIGNS = ("exceeded the rate-limit", "HTTP Error 429", "HTTPError 429")
 
 
@@ -140,11 +139,9 @@ def move_links(source: Path, links_path: Path, status_path: Path, count: int) ->
     return 0
 
 
-def _where(number: int, post_id: str | None) -> str:
-    """"Line 3 (POST_ID)". Line 0 is a link taken from the status file, not the links file."""
-    if not number:
-        return post_id or ""
-    return f"Line {number} ({post_id})" if post_id else f"Line {number}"
+def _where(number: int, link: str) -> str:
+    """"Line 3 (LINK)". Line 0 is a link taken from the status file, not the links file."""
+    return f"Line {number} ({link})" if number else link
 
 
 def _saved_text(record: dict) -> str:
@@ -165,7 +162,7 @@ def download(links_path: Path = LINKS) -> int:
         if pause:
             time.sleep(DOWNLOAD_PAUSE_SECONDS)
         pause = True
-        where = f"[{count}/{len(links)}] {_where(number, _instagram_id(link))}"
+        where = f"[{count}/{len(links)}] {_where(number, link)}"
         try:
             record, downloaded = save_post(link, store)
             pause = downloaded
@@ -227,7 +224,7 @@ def run_saved(
     fetch: Callable | None = None,
     pause_seconds: tuple[int, int] = PAUSE_SECONDS,
     stop_signs: tuple[str, ...] = RATE_LIMIT_SIGNS,
-    max_failures: int = MAX_FAILURES_IN_A_ROW,
+    max_failures: int = 0,  # failures in a row that stop the run; 0 never stops
     reason_prefix: str = "",
     on_available: Callable[[str], None] | None = None,
     on_marked: Callable[[str], None] = lambda _post_id: None,
@@ -252,7 +249,7 @@ def run_saved(
                 raise ValueError("Unsupported URL: this file is for Instagram links only")
         except ValueError as error:
             invalid += 1
-            print(f"Line {number}: failed: {error}", file=sys.stderr)
+            print(f"{_where(number, link)}: failed: {error}", file=sys.stderr)
             continue
         if post_id in seen:
             continue
@@ -272,7 +269,7 @@ def run_saved(
             session.add(record)
         except OSError as error:
             marks.mark(post_id, link, FAILED, f"The post is saved, but the CSV write failed: {error}")
-            print(f"{post_id}: the post is saved, but the CSV write failed: {error}", file=sys.stderr)
+            print(f"{link}: the post is saved, but the CSV write failed: {error}", file=sys.stderr)
             on_marked(post_id)
             return False
         mark = marks.get(post_id)
@@ -292,7 +289,7 @@ def run_saved(
 
     failures = downloaded = already = 0
     for count, (number, post_id, link, record) in enumerate(saved, 1):  # no network, so no pause and no limit
-        print(f"[{count}/{total}] {_where(number, post_id)}: already saved: {_saved_text(record)}", flush=True)
+        print(f"[{count}/{total}] {_where(number, link)}: already saved: {_saved_text(record)}", flush=True)
         if finish(post_id, link, record):
             already += 1
         else:
@@ -301,7 +298,7 @@ def run_saved(
     attempted = in_a_row = 0
     stopped = ""
     for count, (number, post_id, link) in enumerate(batch, len(saved) + 1):
-        where = f"[{count}/{total}] {_where(number, post_id)}"
+        where = f"[{count}/{total}] {_where(number, link)}"
         if attempted:
             time.sleep(random.uniform(*pause_seconds))
         attempted += 1
@@ -324,7 +321,7 @@ def run_saved(
             else:
                 failures += 1
                 in_a_row += 1
-        if in_a_row >= max_failures:
+        if max_failures and in_a_row >= max_failures:
             stopped = f"{in_a_row} links failed in a row. Check your connection and the reasons in {marks.path}."
             break
 
