@@ -4,7 +4,7 @@
 SAVED := private_data/saved-posts/instagram
 LIMIT ?= 10
 SCROLLS ?= 5
-COUNT ?= 100
+COUNT ?=200
 
 help: ## Show this help (public posts only; Facebook: reels only)
 	@grep -E '^[a-z-]+:.*## ' $(firstword $(MAKEFILE_LIST)) | awk -F ':.*## ' '{printf "  make %-21s %s\n", $$1, $$2}'

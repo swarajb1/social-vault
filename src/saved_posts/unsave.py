@@ -122,7 +122,7 @@ def pick_links(history: sqlite3.Connection, lines: list[str], done: set[str]) ->
         if qualifies:
             chosen.append(post_id)
         elif recorded_files(history, post_id):
-            notes.append(f"https://www.instagram.com/p/{post_id}/: {reason}")
+            notes.append(f"https://www.instagram.com/p/{post_id}/ : {reason}")
     return chosen, notes
 
 

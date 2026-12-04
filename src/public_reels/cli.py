@@ -140,8 +140,8 @@ def move_links(source: Path, links_path: Path, status_path: Path, count: int) ->
 
 
 def _where(number: int, link: str) -> str:
-    """"Line 3 (LINK)". Line 0 is a link taken from the status file, not the links file."""
-    return f"Line {number} ({link})" if number else link
+    """"Line 3 LINK". Line 0 is a link taken from the status file, not the links file."""
+    return f"Line {number} {link}" if number else link
 
 
 def _saved_text(record: dict) -> str:
@@ -168,14 +168,14 @@ def download(links_path: Path = LINKS) -> int:
             pause = downloaded
         except ERRORS as error:
             failures += 1
-            print(f"{where}: failed: {error}", file=sys.stderr)
+            print(f"{where} : failed: {error}", file=sys.stderr)
             continue
-        print(f"{where}: {'downloaded' if downloaded else 'already saved'}: {_saved_text(record)}", flush=True)
+        print(f"{where} : {'downloaded' if downloaded else 'already saved'}: {_saved_text(record)}", flush=True)
         try:
             session.add(record)
         except OSError as error:
             failures += 1
-            print(f"{where}: the post is saved, but the CSV write failed: {error}", file=sys.stderr)
+            print(f"{where} : the post is saved, but the CSV write failed: {error}", file=sys.stderr)
 
     if session.created:
         print(f"Session CSV: {session.path}")
@@ -249,7 +249,7 @@ def run_saved(
                 raise ValueError("Unsupported URL: this file is for Instagram links only")
         except ValueError as error:
             invalid += 1
-            print(f"{_where(number, link)}: failed: {error}", file=sys.stderr)
+            print(f"{_where(number, link)} : failed: {error}", file=sys.stderr)
             continue
         if post_id in seen:
             continue
@@ -269,7 +269,7 @@ def run_saved(
             session.add(record)
         except OSError as error:
             marks.mark(post_id, link, FAILED, f"The post is saved, but the CSV write failed: {error}")
-            print(f"{link}: the post is saved, but the CSV write failed: {error}", file=sys.stderr)
+            print(f"{link} : the post is saved, but the CSV write failed: {error}", file=sys.stderr)
             on_marked(post_id)
             return False
         mark = marks.get(post_id)
@@ -289,7 +289,7 @@ def run_saved(
 
     failures = downloaded = already = 0
     for count, (number, post_id, link, record) in enumerate(saved, 1):  # no network, so no pause and no limit
-        print(f"[{count}/{total}] {_where(number, link)}: already saved: {_saved_text(record)}", flush=True)
+        print(f"[{count}/{total}] {_where(number, link)} : already saved: {_saved_text(record)}", flush=True)
         if finish(post_id, link, record):
             already += 1
         else:
@@ -305,7 +305,7 @@ def run_saved(
         try:
             record, fresh = fetch(link, store, redo_empty=True)
         except ERRORS as error:
-            print(f"{where}: failed: {error}", file=sys.stderr, flush=True)
+            print(f"{where} : failed: {error}", file=sys.stderr, flush=True)
             if any(sign in str(error) for sign in stop_signs):
                 stopped = "Instagram is limiting requests. That link was not marked. Wait before running again."
                 break
@@ -314,7 +314,7 @@ def run_saved(
             marks.mark(post_id, link, FAILED, f"{reason_prefix}{error}")
             on_marked(post_id)
         else:
-            print(f"{where}: downloaded: {_saved_text(record)}", flush=True)
+            print(f"{where} : downloaded: {_saved_text(record)}", flush=True)
             if finish(post_id, link, record, fresh):
                 downloaded += 1
                 in_a_row = 0
