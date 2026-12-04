@@ -543,11 +543,12 @@ def check_unsave_posts(folder: Path) -> None:
     message, _, actions, _, reports = unsave_run(folder, mixed)
     assert not message and clicks(actions) == ["c"] and len(reports) == 5
 
-    # The click didn't last: unconfirmed, stop, no second click and the next post isn't opened.
+    # The click didn't last: unconfirmed, not clicked again, and the run moves on. Three in a row stop it.
     message, _, actions, results, _ = unsave_run(folder, {"a": "saved", "b": "saved"}, sticks=False)
-    assert "couldn't be confirmed" in message and clicks(actions) == ["a"]
-    assert results == [("a", "attempt"), ("a", "unconfirmed")]
-    assert sum(kind == "open" for kind, _ in actions) == 1
+    assert not message and clicks(actions) == ["a", "b"]
+    assert results == [("a", "attempt"), ("a", "unconfirmed"), ("b", "attempt"), ("b", "unconfirmed")]
+    message, _, actions, _, _ = unsave_run(folder, dict.fromkeys("abcd", "saved"), sticks=False)
+    assert "3 posts in a row" in message and clicks(actions) == ["a", "b", "c"]
 
     # A "try again later" pop-up after the click stops the run before the reload.
     message, _, actions, results, _ = unsave_run(
@@ -975,12 +976,12 @@ def check_login_download(folder: Path) -> None:
         assert code == 1 and tried == ["s1", "s2", "s3"] and clicks(actions) == [] and ends == [True]
         assert "3 posts in a row" in text and Marks(status).get("s1")["status"] == "available"
 
-        # An unconfirmed unsave stops further downloads and still logs out.
+        # An unconfirmed unsave keeps the download and the run moves on to the next link.
         pages.clear()
         setup["sticks"] = False
         write_batch("u1", "u2")
         code, text = run(batch)
-        assert code == 1 and tried == ["u1"] and ends == [True] and "couldn't be confirmed" in text
+        assert tried == ["u1", "u2"] and ends == [True] and "posts in a row" not in text, (code, text)
         assert Marks(status).get("u1")["status"] == "available" and unsave_column("u1") == ""
         setup["sticks"] = True
 

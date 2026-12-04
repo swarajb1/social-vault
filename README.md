@@ -202,7 +202,7 @@ Results go to `private_data/saved-posts/instagram/unsave_log.jsonl`, one line ea
 | `unsaved` | The reloaded page showed `Save`. |
 | `not_saved` | It already showed `Save`. Nothing was clicked. |
 | `skipped` | The page didn't clearly show this post as saved or not saved. Three in a row stop the run. |
-| `unconfirmed` | The unsave couldn't be confirmed. **The run stops.** Check that post yourself. A later run opens it again. |
+| `unconfirmed` | The unsave couldn't be confirmed. It isn't clicked again and the run moves on; three skipped or unconfirmed posts in a row stop it. Check that post yourself. A later run opens it again. |
 
 **Downloaded and unsaved in one place:** `private_data/saved-posts/instagram/status.csv`, the saved links status file, has two more columns, copied from the log:
 

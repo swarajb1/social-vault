@@ -95,18 +95,17 @@ def unsave_one(browser: Browser, post_id: str, qualifies: Callable[[str], bool],
 def unsaver(
     browser: Browser, qualifies: Callable[[str], bool], log: UnsaveLog, report: Callable[[str, str], None]
 ) -> Callable[[str], None]:
-    """Unsave one post per call. Stop at the first unconfirmed unsave, or when pages keep looking wrong."""
+    """Unsave one post per call. An unconfirmed unsave moves on; stop when pages keep looking wrong."""
     skipped = 0
 
     def unsave(post_id: str) -> None:
         nonlocal skipped
         result = unsave_one(browser, post_id, qualifies, log)
         report(post_id, result)
-        if result == "unconfirmed":
-            raise StopRun("The last unsave couldn't be confirmed. It wasn't clicked again. Check that post yourself.")
-        skipped = skipped + 1 if result == "skipped" else 0
+        skipped = skipped + 1 if result in ("skipped", "unconfirmed") else 0
         if skipped >= MAX_SKIPPED_IN_A_ROW:
-            raise StopRun(f"{skipped} posts in a row didn't look as expected. Instagram's page may have changed.")
+            raise StopRun(f"{skipped} posts in a row were skipped or unconfirmed. Instagram's page may have changed, "
+                          "or it is blocking unsaves.")
 
     return unsave
 
