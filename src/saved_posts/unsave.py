@@ -1,6 +1,7 @@
 """Which posts qualify for unsaving, the unsave log, and copying its results into the status file.
 
-A post qualifies if it was downloaded and its files are still present. Unsaving only reads the download database,
+A post qualifies if it was downloaded and none of its files is empty. A download saves every file or none, so a
+recorded file that is absent was removed on purpose and doesn't block unsaving. An empty one is a broken download. Unsaving only reads the download database,
 which public mode's code writes. A change to its downloads or post_files tables must keep this working.
 """
 
@@ -91,9 +92,9 @@ def recorded_files(history: sqlite3.Connection, post_id: str) -> list[str]:
     return [row[0] for row in carousel] or [record[0]]
 
 
-def missing_files(files: list[str]) -> list[str]:
-    """A file that is absent or zero bytes counts as missing."""
-    return [name for name in files if not (Path(name).is_file() and Path(name).stat().st_size > 0)]
+def empty_files(files: list[str]) -> list[str]:
+    """Files that are there but have zero bytes: a broken download. An absent file was removed on purpose."""
+    return [name for name in files if Path(name).is_file() and Path(name).stat().st_size == 0]
 
 
 def update_status(marks: Marks, history: sqlite3.Connection, log: UnsaveLog) -> int:
@@ -105,10 +106,14 @@ def update_status(marks: Marks, history: sqlite3.Connection, log: UnsaveLog) -> 
     ])
 
 
-def pick_links(history: sqlite3.Connection, lines: list[str], done: set[str]) -> tuple[list[str], list[str]]:
-    """Return (post IDs to open, in the order given; notes about downloads whose files are missing)."""
+def pick_links(
+    history: sqlite3.Connection, lines: list[str], done: set[str]
+) -> tuple[list[str], list[str], list[tuple[str, str]]]:
+    """Return (post IDs to open, in the order given; notes about downloads with empty files; (post ID, reason) of
+    those downloads, to mark failed so they are downloaded again)."""
     chosen: list[str] = []
     notes: list[str] = []
+    retry: list[tuple[str, str]] = []
     seen: set[str] = set()
     for line in lines:
         link = line.strip()
@@ -123,7 +128,8 @@ def pick_links(history: sqlite3.Connection, lines: list[str], done: set[str]) ->
             chosen.append(post_id)
         elif recorded_files(history, post_id):
             notes.append(f"https://www.instagram.com/p/{post_id}/ : {reason}")
-    return chosen, notes
+            retry.append((post_id, reason))
+    return chosen, notes, retry
 
 
 def verdict(history: sqlite3.Connection, post_id: str) -> tuple[bool, str]:
@@ -131,7 +137,7 @@ def verdict(history: sqlite3.Connection, post_id: str) -> tuple[bool, str]:
     files = recorded_files(history, post_id)
     if not files:
         return False, "stays saved: no download record"
-    missing = missing_files(files)
-    if missing:
-        return False, f"stays saved: missing {', '.join(missing)}"
+    empty = empty_files(files)
+    if empty:
+        return False, f"stays saved, marked failed to download again: empty {', '.join(empty)}"
     return True, "qualifies"

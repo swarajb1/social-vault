@@ -163,6 +163,22 @@ def collect(max_scrolls: int) -> int:
     return 0 if finished else 1
 
 
+def _mark_retries(retry: list[tuple[str, str]]) -> bool:
+    """Mark downloads with an empty file failed, so the download commands fetch them again.
+
+    One already marked failed is left alone, so its place in the retry order doesn't change.
+    """
+    try:
+        marks = Marks(STATUS)
+        for post_id, reason in retry:
+            if (marks.get(post_id) or {}).get("status") != FAILED:
+                marks.mark(post_id, post.POST_URL.format(post_id), FAILED, reason)
+    except (OSError, UnicodeError, ValueError) as error:
+        print(f"Error: couldn't update {STATUS}: {error}", file=sys.stderr)
+        return False
+    return True
+
+
 def _sync_status(history: sqlite3.Connection, log: UnsaveLog) -> bool:
     """Read the status file afresh and bring its unsave columns up to date with the log."""
     try:
@@ -186,7 +202,7 @@ def unsave(limit: int, preview: bool) -> int:
             # Downloaded links were moved from the links file to the status file.
             lines = LINKS.read_text(encoding="utf-8-sig").split("\n")
             lines += [row["link"] for row in Marks(STATUS).rows.values()]
-            ready, notes = pick_links(history, lines, log.done())
+            ready, notes, retry = pick_links(history, lines, log.done())
         except (OSError, UnicodeError, ValueError, sqlite3.Error) as error:
             print(f"Error: {error}", file=sys.stderr)
             return 1
@@ -200,7 +216,7 @@ def unsave(limit: int, preview: bool) -> int:
                 print(f"[{count}/{len(batch)}] {post.POST_URL.format(post_id)}")
             print("Preview only. Chrome wasn't opened and nothing changed.")
             return 0
-        if not _sync_status(history, log):  # before Chrome, so a bad status file stops the run early
+        if not _mark_retries(retry) or not _sync_status(history, log):  # before Chrome, so a bad status file stops the run early
             return 1
         if not batch:
             print("Nothing to unsave. Chrome wasn't opened.")

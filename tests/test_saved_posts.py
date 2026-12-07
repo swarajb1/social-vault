@@ -612,17 +612,17 @@ def check_unsave_command(folder: Path) -> None:
     """Link selection, the log, preview, the limit and logout, using public mode's own history."""
     folder.mkdir()
     store = Store(folder / "downloads")
-    for post_id in ("first", "gone", "done", "second", "moved"):
+    for post_id in ("first", "empty", "done", "second", "moved"):
         source = store.new_work_dir() / f"{post_id}.jpg"
         source.write_text("data")
         record = {"platform": "instagram", "post_id": post_id, "source_url": "u", "account": "a", "caption": "",
                   "upload_date": None, "duration": None, "downloaded_at": "t"}
         stored = store.save([(source, source.name)], record, False)
-        if post_id == "gone":
-            Path(stored["files"][0]).unlink()
+        if post_id == "empty":  # a broken download: stays saved and is marked failed to download again
+            Path(stored["files"][0]).write_bytes(b"")
     links = folder / "links.txt"
     base = "https://www.instagram.com/p/"
-    links.write_text(f"# {base}second/\n{base}first/\nhttps://evil.example/p/second/\n{base}never/\n{base}gone/\n"
+    links.write_text(f"# {base}second/\n{base}first/\nhttps://evil.example/p/second/\n{base}never/\n{base}empty/\n"
                      f"{base}done/\nhttps://www.instagram.com/reel/first/?x=1\n{base}second/\n")
     log_file = folder / "log.jsonl"
     log_file.write_text('{"post_id": "done", "result": "unsaved"}')  # no final newline
@@ -634,8 +634,9 @@ def check_unsave_command(folder: Path) -> None:
     database = folder / "downloads" / "vault.db"
     before = database.read_bytes()
     with contextlib.closing(open_history(database)) as history:
-        ready, notes = pick_links(history, links.read_text().split("\n"), log.done())
-    assert ready == ["first", "second"] and len(notes) == 1 and notes[0].startswith("https://www.instagram.com/p/gone/ : stays saved: missing")
+        ready, notes, retry = pick_links(history, links.read_text().split("\n"), log.done())
+    assert ready == ["first", "second"] and len(notes) == 1 and notes[0].startswith(f"{base}empty/ : stays saved, marked")
+    assert [post_id for post_id, _ in retry] == ["empty"]
 
     originals = cli.HISTORY, cli.LINKS, cli.UNSAVE_LOG, cli.STATUS, cli.LOGIN_FILE, cli.chrome, cli.Browser
     cli.HISTORY, cli.LINKS, cli.UNSAVE_LOG, cli.LOGIN_FILE = database, links, log_file, folder / "no-login.json"
@@ -674,7 +675,9 @@ def check_unsave_command(folder: Path) -> None:
         assert code == 0 and clicks(actions) == ["first"] and "unsaved: 1" in output and "THIS UNSAVES" in output
         # The earlier unsave is filled in, this run's is added, and a post never downloaded stays as it was.
         assert rows() == {"second": ("available", ""), "never": ("failed", ""), "moved": ("available", ""),
-                          "done": ("available", "unsaved"), "first": ("available", "unsaved")}
+                          "done": ("available", "unsaved"), "first": ("available", "unsaved"),
+                          "empty": ("failed", "")}
+        assert "empty" in Marks(status).get("empty")["reason"]
         assert Marks(status).get("first")["unsave_at"].endswith("Z") and Marks(status).get("second")["link"] == "u2"
         code, output = run(10, False)  # the first one is in the log now; the links file comes before the status file
         assert code == 0 and clicks(actions) == ["first", "second", "moved"] and len(opened) == 2
@@ -696,7 +699,7 @@ def check_unsave_command(folder: Path) -> None:
             code, output = run(10, False)
         finally:
             cli.saved.end_session = original_end
-        assert code == 1 and rows() == {"first": ("available", "not_saved")}
+        assert code == 1 and rows() == {"first": ("available", "not_saved"), "empty": ("failed", "")}
         # An unexpected status file stops the run before Chrome and is left alone.
         status.write_text("something,else\n")
         count = len(opened)
@@ -741,8 +744,8 @@ def check_history(folder: Path) -> None:
         assert verdict(history, "unknown") == (False, "stays saved: no download record")
         saved_files["many"][1].write_bytes(b"")
         assert not verdict(history, "many")[0] and "2.mp4" in verdict(history, "many")[1]
-        saved_files["one"][0].unlink()
-        assert not verdict(history, "one")[0]
+        saved_files["one"][0].unlink()  # removed by hand: still unsaved
+        assert verdict(history, "one") == (True, "qualifies")
         try:
             history.execute("DELETE FROM downloads")
         except sqlite3.OperationalError:
