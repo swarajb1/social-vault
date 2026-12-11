@@ -988,14 +988,18 @@ def check_login_download(folder: Path) -> None:
         assert Marks(status).get("u1")["status"] == "available" and unsave_column("u1") == ""
         setup["sticks"] = True
 
-        # A security check or limit while downloading stops at once. Nothing is marked or unsaved.
+        # A security check or limit while downloading stops at once and unsaves nothing. A limit leaves the link
+        # unmarked; a refusal marks it failed so it can't lead every later run.
         write_batch("d1", "d2", "d3", "d4", "d5")
+        before = status.read_bytes()
         for sign in ("HTTP Error 401: Unauthorized", "HTTP Error 403: Forbidden", "HTTP Error 429",
                      "checkpoint_required", "challenge_required"):
             broken["d1"] = video.ReelError(sign)
             code, text = run(batch)
-            assert code == 1 and tried == ["d1"] and Marks(status).get("d1") is None and not steps(), sign
-            assert "Stopped" in text
+            mark = (Marks(status).get("d1") or {}).get("status")
+            assert code == 1 and tried == ["d1"] and not steps(), sign
+            assert mark == (None if "429" in sign else "failed") and "Stopped" in text, sign
+            status.write_bytes(before)
 
         # A lost session stops the run, still logs out and marks nothing.
         broken["d1"] = video.SessionLost()

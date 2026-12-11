@@ -447,6 +447,18 @@ def check_saved_run(folder: Path) -> None:
         assert tried == ["r2"] and "r2" not in statuses()
         assert links.read_text() == "https://www.instagram.com/p/r2/\nhttps://www.instagram.com/p/r3/\n"
 
+        # A logged-in refusal stops the run but marks that link failed, so it can't lead every later run.
+        broken["f1"] = "Picture download failed: HTTPError 403"
+        tried.clear()
+        refused = Marks(folder / "refused-status.csv")
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
+            code = cli.run_saved([(1, f"https://www.instagram.com/p/{i}/") for i in ("f1", "f2")], refused,
+                                 store, 0, False, stop_signs=cli.RATE_LIMIT_SIGNS + ("HTTPError 403",))
+        text = output.getvalue()
+        assert code == 1 and tried == ["f1"] and {k: r["status"] for k, r in refused.rows.items()} == {"f1": "failed"}
+        assert "refused access" in text and "1 not tried yet" in text
+
         # A failed CSV write means the post isn't marked available.
         broken.clear()
         write_links(["r1"])

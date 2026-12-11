@@ -365,14 +365,6 @@ def download(links_path: Path | None, limit: int, preview: bool) -> int:
     return 0 if finished and synced and codes == [0] else 1
 
 
-def _count(text: str) -> int:
-    if text == "all":
-        return 0
-    if text.isascii() and text.isdigit() and int(text) > 0:
-        return int(text)
-    raise argparse.ArgumentTypeError("use a number above zero, or all")
-
-
 def _interrupt(_number, _frame) -> None:
     raise KeyboardInterrupt
 
@@ -384,15 +376,15 @@ def main() -> None:
     commands = instagram.add_subparsers(dest="command", required=True)
     text = f"append saved post links to {LINKS}; unsaves nothing"
     command = commands.add_parser("collect", help=text, description=f"{text}.")
-    command.add_argument("--scrolls", type=_count, default=DEFAULT_SCROLLS, help="scroll limit, or all")
+    command.add_argument("--scrolls", type=public_cli._limit, default=DEFAULT_SCROLLS, help="scroll limit, or all")
     text = "UNSAVE downloaded posts, one link at a time"
     command = commands.add_parser("unsave", help=text, description=f"{text}.")
-    command.add_argument("--limit", type=_count, default=DEFAULT_LIMIT, help="most posts to open, or all")
+    command.add_argument("--limit", type=public_cli._limit, default=DEFAULT_LIMIT, help="most posts to open, or all")
     command.add_argument("--preview", action="store_true", help="only list the links; no Chrome, nothing changed")
     text = "download while logged in, then UNSAVE each downloaded post"
-    command = commands.add_parser("download", help=text, description=f"{text}. Takes links marked failed in {LINKS}.")
+    command = commands.add_parser("download", help=text, description=f"{text}. Takes links marked failed in {STATUS}.")
     command.add_argument("--links", type=Path, help="take every link in this file not yet downloaded or unsaved")
-    command.add_argument("--limit", type=_count, default=DEFAULT_LIMIT, help="most posts to handle, or all")
+    command.add_argument("--limit", type=public_cli._limit, default=DEFAULT_LIMIT, help="most posts to handle, or all")
     command.add_argument("--preview", action="store_true", help="only list the links; no Chrome, nothing changed")
     arguments = parser.parse_args()
     for number in (signal.SIGTERM, signal.SIGHUP):  # closing the terminal also logs out first

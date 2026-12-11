@@ -307,7 +307,13 @@ def run_saved(
         except ERRORS as error:
             print(f"{where} : failed: {error}", file=sys.stderr, flush=True)
             if any(sign in str(error) for sign in stop_signs):
-                stopped = "Instagram is limiting requests. That link was not marked. Wait before running again."
+                if any(sign in str(error) for sign in RATE_LIMIT_SIGNS):
+                    stopped = "Instagram is limiting requests. That link was not marked. Wait before running again."
+                else:  # one post refused: mark it so it doesn't lead every later run
+                    failures += 1
+                    marks.mark(post_id, link, FAILED, f"{reason_prefix}{error}")
+                    on_marked(post_id)
+                    stopped = "Instagram refused access. That link was marked failed. Check the login, then run again."
                 break
             failures += 1
             in_a_row += 1
@@ -332,7 +338,7 @@ def run_saved(
     if skipped:
         print(f"Skipped {skipped} marked failed earlier. Use RETRY=1 to try them again.")
     # A rate limited link was not marked, so it is still waiting.
-    waiting = len(pending) - attempted + (1 if stopped.startswith("Instagram") else 0)
+    waiting = len(pending) - attempted + (1 if stopped.startswith("Instagram is limiting") else 0)
     if waiting:
         print(f"{waiting} not tried yet or still to retry. Run again to continue.")
     if stopped:
