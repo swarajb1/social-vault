@@ -123,6 +123,12 @@ def check_pacing_and_collect() -> None:
     count, ended = saved.collect(browser, SAVED_PATH, 2, found.append)
     assert found == list("abcdef") and not ended and sum(kind == "scroll" for kind, _ in log) == 2
 
+    # enough() stops the scrolling; the read after the last scroll still runs.
+    browser, _, log = fake_browser(batches)
+    found.clear()
+    count, ended = saved.collect(browser, SAVED_PATH, 0, found.append, enough=lambda: len(found) >= 3)
+    assert found == list("abcdef") and not ended and sum(kind == "scroll" for kind, _ in log) == 2
+
     browser, _, _ = fake_browser([[]])
     stops(lambda: saved.collect(browser, SAVED_PATH, 0, found.append), "No post links")
 
@@ -1070,6 +1076,78 @@ def check_link_file(folder: Path) -> None:
     assert urlsplit(SAVED_URL).path == SAVED_PATH
 
 
+def check_public_first(folder: Path) -> None:
+    """Public, one public retry, then logged in. The method used reaches completed.csv per post."""
+    folder.mkdir()
+    base = "https://www.instagram.com/p/"
+    calls: list[tuple[str, bool]] = []
+    fails: dict[str, int] = {}  # post ID: how many calls fail before one succeeds
+    errors: dict[str, Exception] = {}
+
+    def fake_save(link, store, redo_empty=False, cookies=()):
+        post_id = core.parse_url(link)[1]
+        calls.append((post_id, bool(cookies)))
+        if fails.get(post_id, 0) > 0:
+            fails[post_id] -= 1
+            raise errors.get(post_id, video.ReelError("login required"))
+        return {"post_id": post_id, "downloaded_at": "t", "files": [f"{post_id}.jpg"]}, True
+
+    waits: list[int] = []
+    methods: dict[str, str] = {}
+    fetch = cli.public_first(["cookie"], methods, fetch=fake_save, sleep=waits.append)
+    with contextlib.redirect_stderr(io.StringIO()):
+        fetch(base + "one/", None)  # public at once
+        fails["two"] = 1
+        fetch(base + "two/", None)  # public on the retry
+        fails["three"] = 2
+        fetch(base + "three/", None)  # logged in
+        fails["four"] = 3
+        try:
+            fetch(base + "four/", None)  # everything fails: the logged-in error goes up
+        except video.ReelError:
+            pass
+        else:
+            raise AssertionError("expected the logged-in error")
+        fails["five"], errors["five"] = 1, video.ReelError("HTTP Error 429: Too Many Requests")
+        try:
+            fetch(base + "five/", None)  # a public rate limit: no retry, no login
+        except video.ReelError:
+            pass
+        else:
+            raise AssertionError("expected the rate limit")
+    assert calls == [("one", False), ("two", False), ("two", False), ("three", False), ("three", False),
+                     ("three", True), ("four", False), ("four", False), ("four", True), ("five", False)]
+    assert waits == [5, 5, 5, 5, 5]
+    assert methods == {"one": "public", "two": "public", "three": "logged_in"}
+
+    # run_saved takes the method per post.
+    completed = Completed(folder / "completed.csv")
+    originals = public_cli.DOWNLOADS, public_cli.time.sleep, public_cli.SessionCsv
+    public_cli.DOWNLOADS, public_cli.time.sleep = folder / "downloads", lambda _: None
+
+    class NoCsv:
+        created = False
+
+        def __init__(self, _path) -> None:
+            pass
+
+        def add(self, _record) -> None:
+            pass
+
+    public_cli.SessionCsv = NoCsv
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            code = public_cli.run_saved(
+                [(0, base + "a/"), (0, base + "b/")], Marks(folder / "status.csv"), Store(folder / "downloads"),
+                limit=0, retry_failed=True, fetch=lambda link, *_a, **_k: fake_save(link, None),
+                completed=completed, method={"a": "public", "b": "logged_in"}.get,
+            )
+    finally:
+        public_cli.DOWNLOADS, public_cli.time.sleep, public_cli.SessionCsv = originals
+    rows = (folder / "completed.csv").read_text(encoding="utf-8-sig").splitlines()
+    assert code == 0 and rows[1:] == [f"a,{base}a/,public,t", f"b,{base}b/,logged_in,t"], rows
+
+
 if __name__ == "__main__":
     check_pacing_and_collect()
     check_stops()
@@ -1084,4 +1162,5 @@ if __name__ == "__main__":
         check_unsave_command(Path(temporary) / "command")
         check_session_cookies(Path(temporary) / "items")
         check_login_download(Path(temporary) / "login-download")
+        check_public_first(Path(temporary) / "public-first")
     print("saved posts checks passed")

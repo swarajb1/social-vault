@@ -229,12 +229,12 @@ def run_saved(
     on_available: Callable[[str], None] | None = None,
     on_marked: Callable[[str], None] = lambda _post_id: None,
     completed: Completed | None = None,
-    method: str = "public",
+    method: str | Callable[[str], str] = "public",
 ) -> int:
     """The saved links loop. The defaults are public mode's; saved posts mode passes its logged-in ones.
 
     on_marked(post_id) runs once the post has a row in the status file. A link numbered 0 came from that file.
-    Each post this run downloads and marks available is added to completed, with method.
+    Each post this run downloads and marks available is added to completed, with method, or method(post_id).
     """
     fetch = fetch or save_post
     session = SessionCsv(DOWNLOADS / "sessions")
@@ -277,7 +277,8 @@ def run_saved(
             marks.mark(post_id, link, AVAILABLE)
         on_marked(post_id)
         if completed and fresh:  # before the unsave, which can stop the run
-            completed.add(post_id, link, method, record["downloaded_at"])
+            used = method if isinstance(method, str) else method(post_id)
+            completed.add(post_id, link, used, record["downloaded_at"])
         if on_available:
             on_available(post_id)
         return True
