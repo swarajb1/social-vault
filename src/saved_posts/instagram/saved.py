@@ -185,16 +185,8 @@ def end_session(browser: Browser) -> bool:
         return False
 
 
-def collect(
-    browser: Browser,
-    saved_path: str,
-    max_scrolls: int,
-    found: Callable[[str], None],
-    enough: Callable[[], bool] = lambda: False,
-) -> tuple[int, bool]:
+def collect(browser: Browser, saved_path: str, max_scrolls: int, found: Callable[[str], None]) -> tuple[int, bool]:
     """Scroll the saved list, calling found(post_id) once per post, in page order. max_scrolls 0 means no limit.
-
-    Scrolling also stops once enough() is True.
 
     The page removes posts that scroll out of view, so it is read before every scroll.
     Return (number of posts, reached_a_quiet_end). A quiet end doesn't prove every post was found.
@@ -219,7 +211,7 @@ def collect(
         return new
 
     first = True
-    while quiet < QUIET_SCROLLS and not (max_scrolls and scrolls >= max_scrolls) and not enough():
+    while quiet < QUIET_SCROLLS and not (max_scrolls and scrolls >= max_scrolls):
         # The read happens after the pause, when the posts from the previous scroll have had time to load.
         new = browser.act(read_then_scroll)
         if not first:

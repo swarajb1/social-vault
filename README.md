@@ -61,7 +61,7 @@ Run these from the project root:
 | `make download` | Downloads every link in `private_data/links.txt` |
 | `make insta-saved-download` | Downloads and marks your [saved Instagram links](#saved-instagram-links) |
 | `make insta-login-download` | [**Logs in**, downloads, then **unsaves**](#downloading-while-logged-in) saved links that failed in public mode, or those in another links file |
-| `make insta-saved-page-download` | [**Logs in**, reads your saved page, downloads each post publicly first, then with your login, then **unsaves** it](#downloading-from-the-saved-page) |
+| `make insta-saved-page-download` | [**Logs in**, opens your first saved post and moves on with the right arrow key: downloads each post publicly first, then with your login, then **unsaves** it](#downloading-from-the-saved-page) |
 | `make insta-collect` | [Adds your saved post links](#saved-posts-mode) to the saved links file |
 | `make insta-unsave` | [**Unsaves**](#unsaving) posts you've downloaded, link by link. `PREVIEW=1` only lists them. |
 | `make insta-move-links` | Moves the last 200 Instagram links of `private_data/saved_posts_original.txt` to the end of the saved links file, in order. `COUNT=` sets another number. Links already in the saved links or status file are taken out but not added again. Don't run it during `insta-saved-download` or `insta-collect`. |
@@ -196,13 +196,20 @@ make insta-saved-page-download LIMIT=1    # REALLY unsaves: one post
 make insta-saved-page-download            # 10 posts
 ```
 
-- **Which posts:** it logs in, opens your All posts saved page (from `saved_url.txt`, as `insta-collect` does) and reads the posts in page order. Posts already downloaded and unsaved are skipped. Downloaded posts with no finished unsave are only unsaved. It scrolls until it has `LIMIT` posts to handle, or until 3 scrolls in a row find nothing new. `LIMIT` must be a number: `all` isn't accepted. There's no preview. The saved links file isn't read or changed.
-- **Each post:** a public download without your login. If it fails, a second public try after 5 seconds. If that fails too, a download with your login after 5 seconds. A public rate-limit message stops the run at once, without a retry or a login try, and the link isn't marked. Other public errors are only printed. Once downloaded, the post is unsaved.
+- **How it moves:** it logs in, opens your All posts saved page (from `saved_url.txt`, as `insta-collect` does) and clicks the first post. The post opens in a window over the saved page. After each post it presses the right arrow key for the next one. Chrome never opens a post's own link. If the next post doesn't show within 20 seconds, the run ends there: the end of your saved posts, or the page didn't move on.
+- **Each post, before the next one:**
+  1. Not downloaded yet: a public download without your login. If it fails, a second public try after 5 seconds. If that fails too, a download with your login after 5 seconds. The downloads use `yt-dlp` with the post's address, outside Chrome.
+  2. Downloaded, now or earlier, with every file present: the bookmark in the post window is clicked once and the window must then show `Save`. A failed download stays saved.
+  3. Already downloaded and unsaved: passed over, without a click.
+- **`LIMIT`** counts posts that needed a download or an unsave. Passed-over posts don't count. It must be a number: `all` isn't accepted. There's no preview. The saved links file isn't read or changed.
+- **Unsaving in the window** follows the same rules as [unsaving](#unsaving): `attempt` is logged before the click, results go to `unsave_log.jsonl`, and 3 skipped or unconfirmed posts in a row stop the run. One difference: the post page is reloaded to confirm an unsave, but the window would close on a reload, so here only the icon turning to `Save` confirms it. One earlier unsave in this window looked done and the post later showed as saved again; why is unknown. Check your first ones on your phone.
+- A public rate-limit message stops the run at once, without a retry or a login try, and the link isn't marked. Other public errors are only printed. The logged-in try's errors follow the stop rules of `insta-login-download`.
 - Once a post is marked in `status.csv`, downloaded, only unsaved or failed, every line of it is removed from `private_data/saved_posts_original.txt`, the file `insta-move-links` takes links from, if it's there. Other lines are kept. A rate-limited post, or one the run didn't reach, stays. The file isn't locked: don't run this and `insta-move-links` at the same time.
 - `completed.csv` records `public` or `logged_in` for each post, depending on which try worked. A post that fails all three tries is marked `failed` in `status.csv` with the logged-in error, starting with `Logged in:`.
-- Pauses, stop rules and logout are the same as `insta-login-download`: 20 seconds between posts, and the logged-in try's errors follow its stop rules.
+- There are 20 seconds after each handled post, then the right arrow. Every click and key press waits for the page to load, then 5 to 10 seconds. The window stays open while a post downloads.
+- Rate-limit words are looked for in pop-ups, and the post window counts as one, so a caption containing them stops the run.
 - Public and logged-in requests come from the same internet connection within seconds of each other.
-- **It hasn't run on real Instagram.** Only the offline checks cover it.
+- **The window walk hasn't run on real Instagram.** That the window's bookmark uses the `Remove` and `Save` labels, that the right arrow moves to the next saved post, and that an unsave doesn't make it skip one are untested. Only the offline checks cover it. A skipped post prints what the window showed instead.
 
 ### Unsaving
 

@@ -215,6 +215,111 @@ def last_failure(marks: Marks, post_id: str) -> str:
     return mark["checked_at"] if mark and mark["status"] == FAILED else ""
 
 
+class SavedRun:
+    """One saved links run, one post at a time: the download, its mark, CSV rows, stop rules and summary.
+
+    The defaults are public mode's; saved posts mode passes its logged-in ones.
+    on_marked(post_id) runs once the post has a row in the status file.
+    Each post this run downloads and marks available is added to completed, with method, or method(post_id).
+    """
+
+    def __init__(
+        self,
+        marks: Marks,
+        store: Store,
+        fetch: Callable | None = None,
+        stop_signs: tuple[str, ...] = RATE_LIMIT_SIGNS,
+        max_failures: int = 0,  # failures in a row that stop the run; 0 never stops
+        reason_prefix: str = "",
+        on_available: Callable[[str], None] | None = None,
+        on_marked: Callable[[str], None] = lambda _post_id: None,
+        completed: Completed | None = None,
+        method: str | Callable[[str], str] = "public",
+    ) -> None:
+        self.marks, self.store, self.fetch = marks, store, fetch or save_post
+        self.stop_signs, self.max_failures, self.reason_prefix = stop_signs, max_failures, reason_prefix
+        self.on_available, self.on_marked, self.completed, self.method = on_available, on_marked, completed, method
+        self.session = SessionCsv(DOWNLOADS / "sessions")
+        self.failures = self.downloaded = self.already = self.in_a_row = 0
+        self.stopped = ""  # why the run must stop; empty while it may go on
+
+    def finish(self, post_id: str, link: str, record: dict, fresh: bool = False) -> bool:
+        """A post is available only once its description CSV row is also written. fresh: this run downloaded it."""
+        try:
+            self.session.add(record)
+        except OSError as error:
+            self.marks.mark(post_id, link, FAILED, f"The post is saved, but the CSV write failed: {error}")
+            print(f"{link} : the post is saved, but the CSV write failed: {error}", file=sys.stderr)
+            self.on_marked(post_id)
+            return False
+        mark = self.marks.get(post_id)
+        if not mark or (mark["status"], mark["link"]) != (AVAILABLE, link):
+            self.marks.mark(post_id, link, AVAILABLE)
+        self.on_marked(post_id)
+        if self.completed and fresh:  # before the unsave, which can stop the run
+            used = self.method if isinstance(self.method, str) else self.method(post_id)
+            self.completed.add(post_id, link, used, record["downloaded_at"])
+        if self.on_available:
+            self.on_available(post_id)
+        return True
+
+    def keep(self, where: str, post_id: str, link: str, record: dict) -> None:
+        """A post that is already saved: no network."""
+        print(f"{where} : already saved: {_saved_text(record)}", flush=True)
+        if self.finish(post_id, link, record):
+            self.already += 1
+        else:
+            self.failures += 1
+
+    def attempt(self, where: str, post_id: str, link: str) -> None:
+        """Download one post. Sets stopped when the run must not go on."""
+        try:
+            record, fresh = self.fetch(link, self.store, redo_empty=True)
+        except ERRORS as error:
+            print(f"{where} : failed: {error}", file=sys.stderr, flush=True)
+            if any(sign in str(error) for sign in self.stop_signs):
+                if any(sign in str(error) for sign in RATE_LIMIT_SIGNS):
+                    self.stopped = ("Instagram is limiting requests. That link was not marked. "
+                                    "Wait before running again.")
+                else:  # one post refused: mark it so it doesn't lead every later run
+                    self.failures += 1
+                    self.marks.mark(post_id, link, FAILED, f"{self.reason_prefix}{error}")
+                    self.on_marked(post_id)
+                    self.stopped = ("Instagram refused access. That link was marked failed. "
+                                    "Check the login, then run again.")
+                return
+            self.failures += 1
+            self.in_a_row += 1
+            self.marks.mark(post_id, link, FAILED, f"{self.reason_prefix}{error}")
+            self.on_marked(post_id)
+        else:
+            print(f"{where} : downloaded: {_saved_text(record)}", flush=True)
+            if self.finish(post_id, link, record, fresh):
+                self.downloaded += 1
+                self.in_a_row = 0
+            else:
+                self.failures += 1
+                self.in_a_row += 1
+        if self.max_failures and self.in_a_row >= self.max_failures:
+            self.stopped = (f"{self.in_a_row} links failed in a row. "
+                            f"Check your connection and the reasons in {self.marks.path}.")
+
+    def summary(self, invalid: int = 0, skipped: int = 0, waiting: int = 0) -> int:
+        """Print the run's totals. Return the exit code."""
+        if self.session.created:
+            print(f"Session CSV: {self.session.path}")
+        print(f"Status file: {self.marks.path}")
+        print(f"Downloaded {self.downloaded}, already saved {self.already}, failed {self.failures}, "
+              f"invalid lines {invalid}.")
+        if skipped:
+            print(f"Skipped {skipped} marked failed earlier. Use RETRY=1 to try them again.")
+        if waiting:
+            print(f"{waiting} not tried yet or still to retry. Run again to continue.")
+        if self.stopped:
+            print(f"Stopped: {self.stopped}", file=sys.stderr)
+        return 1 if self.failures or invalid or self.stopped else 0
+
+
 def run_saved(
     links: list,
     marks: Marks,
@@ -231,13 +336,9 @@ def run_saved(
     completed: Completed | None = None,
     method: str | Callable[[str], str] = "public",
 ) -> int:
-    """The saved links loop. The defaults are public mode's; saved posts mode passes its logged-in ones.
-
-    on_marked(post_id) runs once the post has a row in the status file. A link numbered 0 came from that file.
-    Each post this run downloads and marks available is added to completed, with method, or method(post_id).
-    """
-    fetch = fetch or save_post
-    session = SessionCsv(DOWNLOADS / "sessions")
+    """The saved links loop over a list. See SavedRun for the options. A link numbered 0 came from the status file."""
+    run = SavedRun(marks, store, fetch, stop_signs, max_failures, reason_prefix, on_available, on_marked,
+                   completed, method)
     invalid = skipped = 0
     seen: set[str] = set()
     saved: list[tuple[int, str, str, dict]] = []
@@ -263,88 +364,26 @@ def run_saved(
         else:
             pending.append((number, post_id, link))
 
-    def finish(post_id: str, link: str, record: dict, fresh: bool = False) -> bool:
-        """A post is available only once its description CSV row is also written. fresh: this run downloaded it."""
-        try:
-            session.add(record)
-        except OSError as error:
-            marks.mark(post_id, link, FAILED, f"The post is saved, but the CSV write failed: {error}")
-            print(f"{link} : the post is saved, but the CSV write failed: {error}", file=sys.stderr)
-            on_marked(post_id)
-            return False
-        mark = marks.get(post_id)
-        if not mark or (mark["status"], mark["link"]) != (AVAILABLE, link):
-            marks.mark(post_id, link, AVAILABLE)
-        on_marked(post_id)
-        if completed and fresh:  # before the unsave, which can stop the run
-            used = method if isinstance(method, str) else method(post_id)
-            completed.add(post_id, link, used, record["downloaded_at"])
-        if on_available:
-            on_available(post_id)
-        return True
-
     # New links go first, then failed ones tried longest ago, so retries can't get stuck on the same few.
     pending.sort(key=lambda entry: last_failure(marks, entry[1]))
     batch = pending[:limit] if limit else pending
     total = len(saved) + len(batch)
 
-    failures = downloaded = already = 0
     for count, (number, post_id, link, record) in enumerate(saved, 1):  # no network, so no pause and no limit
-        print(f"[{count}/{total}] {_where(number, link)} : already saved: {_saved_text(record)}", flush=True)
-        if finish(post_id, link, record):
-            already += 1
-        else:
-            failures += 1
+        run.keep(f"[{count}/{total}] {_where(number, link)}", post_id, link, record)
 
-    attempted = in_a_row = 0
-    stopped = ""
+    attempted = 0
     for count, (number, post_id, link) in enumerate(batch, len(saved) + 1):
-        where = f"[{count}/{total}] {_where(number, link)}"
         if attempted:
             time.sleep(random.uniform(*pause_seconds))
         attempted += 1
-        try:
-            record, fresh = fetch(link, store, redo_empty=True)
-        except ERRORS as error:
-            print(f"{where} : failed: {error}", file=sys.stderr, flush=True)
-            if any(sign in str(error) for sign in stop_signs):
-                if any(sign in str(error) for sign in RATE_LIMIT_SIGNS):
-                    stopped = "Instagram is limiting requests. That link was not marked. Wait before running again."
-                else:  # one post refused: mark it so it doesn't lead every later run
-                    failures += 1
-                    marks.mark(post_id, link, FAILED, f"{reason_prefix}{error}")
-                    on_marked(post_id)
-                    stopped = "Instagram refused access. That link was marked failed. Check the login, then run again."
-                break
-            failures += 1
-            in_a_row += 1
-            marks.mark(post_id, link, FAILED, f"{reason_prefix}{error}")
-            on_marked(post_id)
-        else:
-            print(f"{where} : downloaded: {_saved_text(record)}", flush=True)
-            if finish(post_id, link, record, fresh):
-                downloaded += 1
-                in_a_row = 0
-            else:
-                failures += 1
-                in_a_row += 1
-        if max_failures and in_a_row >= max_failures:
-            stopped = f"{in_a_row} links failed in a row. Check your connection and the reasons in {marks.path}."
+        run.attempt(f"[{count}/{total}] {_where(number, link)}", post_id, link)
+        if run.stopped:
             break
 
-    if session.created:
-        print(f"Session CSV: {session.path}")
-    print(f"Status file: {marks.path}")
-    print(f"Downloaded {downloaded}, already saved {already}, failed {failures}, invalid lines {invalid}.")
-    if skipped:
-        print(f"Skipped {skipped} marked failed earlier. Use RETRY=1 to try them again.")
     # A rate limited link was not marked, so it is still waiting.
-    waiting = len(pending) - attempted + (1 if stopped.startswith("Instagram is limiting") else 0)
-    if waiting:
-        print(f"{waiting} not tried yet or still to retry. Run again to continue.")
-    if stopped:
-        print(f"Stopped: {stopped}", file=sys.stderr)
-    return 1 if failures or invalid or stopped else 0
+    waiting = len(pending) - attempted + (1 if run.stopped.startswith("Instagram is limiting") else 0)
+    return run.summary(invalid, skipped, waiting)
 
 
 def _limit(text: str) -> int:

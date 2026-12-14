@@ -318,20 +318,31 @@ def download(links_path: Path | None, limit: int, preview: bool) -> int:
         print("Nothing to do. Chrome wasn't opened.")
         return 0
 
-    def choose(browser: Browser, credentials: login.Credentials | None, _marks: Marks, _store: Store) -> list:
+    def steps(browser: Browser, credentials: login.Credentials | None, marks: Marks, store: Store, unsave_post) -> int:
         saved.sign_in(browser, credentials)
-        return batch
+        cookies = _cookies(browser)
+
+        def unsave_unfinished(post_id: str) -> None:
+            if post_id not in done:
+                unsave_post(post_id)
+
+        return public_cli.run_saved(
+            [(number, link) for number, link, _ in batch], marks, store, limit=0,
+            retry_failed=True, fetch=partial(save_post, cookies=cookies),
+            pause_seconds=(POST_GAP_SECONDS, POST_GAP_SECONDS), stop_signs=LOGGED_IN_STOP_SIGNS,
+            max_failures=LOGGED_IN_MAX_FAILURES, reason_prefix="Logged in: ",
+            on_available=unsave_unfinished, completed=completed, method="logged_in",
+        )
 
     return _logged_in_run(
-        log, done, completed, f"THIS DOWNLOADS, THEN UNSAVES, up to {len(batch)} posts from your Instagram account.",
-        choose, lambda cookies: partial(save_post, cookies=cookies), "logged_in",
+        log, f"THIS DOWNLOADS, THEN UNSAVES, up to {len(batch)} posts from your Instagram account.", steps, post.PAGE
     )
 
 
 def public_first(
     cookies: list[Cookie], methods: dict[str, str], fetch: Callable = save_post, sleep: Callable = time.sleep
 ) -> Callable:
-    """A fetch for run_saved: public, one public retry, then logged in. methods records how each post came."""
+    """A fetch for SavedRun: public, one public retry, then logged in. methods records how each post came."""
 
     def run(link: str, store: Store, redo_empty: bool = False) -> tuple[dict, bool]:
         _, post_id, _ = parse_url(link)
@@ -340,7 +351,7 @@ def public_first(
                 result = fetch(link, store, redo_empty)
             except public_cli.ERRORS as error:
                 if any(sign in str(error) for sign in public_cli.RATE_LIMIT_SIGNS):
-                    raise  # run_saved stops and leaves the link unmarked
+                    raise  # the run stops and leaves the link unmarked
                 print(f"{link} : public try {attempt} failed: {error}", file=sys.stderr, flush=True)
             else:
                 methods[post_id] = "public"
@@ -353,20 +364,17 @@ def public_first(
     return run
 
 
-def _logged_in_run(
-    log: UnsaveLog,
-    done: set[str],
-    completed: Completed,
-    banner: str,
-    choose: Callable[[Browser, login.Credentials | None, Marks, Store], list],
-    fetch_for: Callable[[list[Cookie]], Callable],
-    method: str | Callable[[str], str],
-    on_marked: Callable[[str], None] = lambda _post_id: None,
-) -> int:
-    """Log in, download the posts choose() returns, and unsave each once it is downloaded.
+def _cookies(browser: Browser) -> list[Cookie]:
+    """The browser's cookies for yt-dlp, in memory only. Stop if there is no login session."""
+    cookies = [jar_cookie(data) for data in browser.driver.get_cookies()]
+    if not any(cookie.name == SESSION_COOKIE for cookie in cookies):
+        raise StopRun("No login session was found. Nothing was requested.")
+    return cookies
 
-    choose logs in and returns (line number, link, already downloaded) entries.
-    on_marked(post_id) runs once the post has a row in the status file, before its unsave.
+
+def _logged_in_run(log: UnsaveLog, banner: str, steps: Callable[..., int], scope: str) -> int:
+    """Open Chrome and run steps(browser, credentials, marks, store, unsave_post), which logs in, downloads and
+    unsaves, and returns the exit code. unsave_post(post_id) unsaves on the post's page or in its window (scope).
     """
     try:
         history = open_history(HISTORY)
@@ -388,28 +396,9 @@ def _logged_in_run(
         def work(browser: Browser, credentials: login.Credentials | None) -> None:
             marks = Marks(STATUS)  # read after the sync; this one copy is rewritten throughout the run
             store = Store(public_cli.DOWNLOADS)
-            batch = choose(browser, credentials, marks, store)
-            if not batch:
-                print("Nothing to do.")
-                codes.append(0)
-                return
-            cookies = [jar_cookie(data) for data in browser.driver.get_cookies()]
-            if not any(cookie.name == SESSION_COOKIE for cookie in cookies):
-                raise StopRun("No login session was found. Nothing was requested.")
-            unsave_post = post.unsaver(browser, lambda post_id: verdict(history, post_id)[0], log, report)
-
-            def unsave_unfinished(post_id: str) -> None:
-                if post_id not in done:
-                    unsave_post(post_id)
-
+            unsave_post = post.unsaver(browser, lambda post_id: verdict(history, post_id)[0], log, report, scope)
             try:
-                codes.append(public_cli.run_saved(
-                    [(number, link) for number, link, _ in batch], marks, store, limit=0,
-                    retry_failed=True, fetch=fetch_for(cookies),
-                    pause_seconds=(POST_GAP_SECONDS, POST_GAP_SECONDS), stop_signs=LOGGED_IN_STOP_SIGNS,
-                    max_failures=LOGGED_IN_MAX_FAILURES, reason_prefix="Logged in: ",
-                    on_available=unsave_unfinished, on_marked=on_marked, completed=completed, method=method,
-                ))
+                codes.append(steps(browser, credentials, marks, store, unsave_post))
             except SessionLost:
                 raise StopRun("Instagram ended the login session. That link was not marked.") from None
 
@@ -431,10 +420,11 @@ def _drop_original(post_id: str) -> None:
 
 
 def saved_page_download(limit: int) -> int:
-    """Log in, read the saved page, download each post public first, then logged in, and unsave it.
+    """Log in, open the saved page and its first post, then for each post: download it (public first, then logged
+    in) and unsave it in the post window, then press the right arrow key for the next one.
 
-    limit (above zero; there is no "all") caps the posts that still need a download or an unsave.
-    Scrolling stops once it is reached.
+    No post's link is opened in Chrome. limit (above zero; there is no "all") caps the posts that need a download
+    or an unsave; posts passed over don't count.
     """
     if not public_cli.tools_found():
         return 1
@@ -445,25 +435,48 @@ def saved_page_download(limit: int) -> int:
     except (OSError, ValueError) as error:  # before Chrome, so you don't log in for nothing
         print(f"Error: {error}", file=sys.stderr)
         return 1
-    methods: dict[str, str] = {}
 
-    def choose(browser: Browser, credentials: login.Credentials | None, marks: Marks, store: Store) -> list:
-        url = saved.log_in(browser, SAVED_URL, credentials=credentials)
-        batch: list[tuple[int, str, bool]] = []
+    def steps(browser: Browser, credentials: login.Credentials | None, marks: Marks, store: Store, unsave_post) -> int:
+        saved.log_in(browser, SAVED_URL, credentials=credentials)
+        cookies = _cookies(browser)
+        methods: dict[str, str] = {}
 
-        def found(post_id: str) -> None:  # page order; only posts that still need a download or an unsave
-            batch.extend(_to_handle([(0, post.POST_URL.format(post_id))], marks, store, done, failed_only=False))
+        def unsave_unfinished(post_id: str) -> None:
+            if post_id not in done:
+                unsave_post(post_id)
 
-        print("Reading your saved posts. Each action waits for the page to load, then 5 to 10 seconds.", flush=True)
-        saved.collect(browser, url.removeprefix("https://www.instagram.com"), 0, found,
-                      enough=lambda: len(batch) >= limit)
-        batch = batch[:limit]  # the read after the last scroll can add a few more
-        print(f"{len(batch)} saved posts need a download or an unsave. This run covers them.", flush=True)
-        return batch
+        run = public_cli.SavedRun(
+            marks, store, public_first(cookies, methods, fetch=save_post), LOGGED_IN_STOP_SIGNS,
+            LOGGED_IN_MAX_FAILURES, "Logged in: ", on_available=unsave_unfinished, on_marked=_drop_original,
+            completed=completed, method=methods.get,
+        )
+        print("Opening your first saved post. Each action waits for the page to load, then 5 to 10 seconds.",
+              flush=True)
+        post_id: str | None = post.open_first(browser)
+        handled = 0
+        while post_id:
+            link = post.POST_URL.format(post_id)
+            needed = _to_handle([(0, link)], marks, store, done, failed_only=False)
+            if not needed:
+                print(f"{link} : already downloaded and unsaved, passed", flush=True)
+            else:
+                handled += 1
+                where = f"[{handled}/{limit}] {link}"
+                record = saved_record(link, store, redo_empty=True)
+                if record:  # downloaded earlier: only the unsave is left
+                    run.keep(where, post_id, link, record)
+                else:
+                    run.attempt(where, post_id, link)
+                if run.stopped or handled >= limit:
+                    break
+                time.sleep(POST_GAP_SECONDS)
+            post_id = post.next_post(browser, post_id)
+        if post_id is None:
+            print("The next post didn't show: the end of your saved posts, or the page didn't move on.")
+        return run.summary()
 
     return _logged_in_run(
-        log, done, completed, f"THIS DOWNLOADS, THEN UNSAVES, up to {limit} posts from your saved page.",
-        choose, lambda cookies: public_first(cookies, methods), methods.get, on_marked=_drop_original,
+        log, f"THIS DOWNLOADS, THEN UNSAVES, up to {limit} posts from your saved page.", steps, post.WINDOW
     )
 
 

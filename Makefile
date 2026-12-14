@@ -23,7 +23,7 @@ insta-login-download: ## LOGS IN, downloads, UNSAVES (LIMIT=10 or all, PREVIEW=1
 	poetry run saved-posts instagram download --limit "$(LIMIT)" $(if $(PREVIEW),--preview) \
 		$(if $(FILE),--links "$(FILE)")
 
-insta-saved-page-download: ## LOGS IN, reads saved page, downloads public first (1 retry) then logged in, UNSAVES (LIMIT=10, no all)
+insta-saved-page-download: ## LOGS IN, walks saved posts with the right arrow: download (public, 1 retry, then logged in), UNSAVE (LIMIT=10)
 	poetry run saved-posts instagram saved-download --limit "$(LIMIT)"
 
 insta-collect: ## Log in, add saved post links to the saved links file (SCROLLS=5 or all)
