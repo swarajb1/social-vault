@@ -70,6 +70,27 @@ Run these from the project root:
 
 The `insta-login-download`, `insta-saved-page-download`, `insta-collect` and `insta-unsave` commands run the `saved-posts` mode. The others run `public-reels`. If you call `poetry run public-reels download` directly, run it from the project root, because the app looks for `private_data/links.txt` and `downloads/` in the current folder.
 
+### Terminal lines
+
+Every line about a post has the same columns, padded so they line up: the counter, `Line N` when the link came from a links file, the link, the stage, then the message. A note about a post outside the run's count leaves the counter blank.
+
+```text
+[ 1/10] https://www.instagram.com/p/POST_ID/ : public    : downloaded: 9 files in downloads/instagram
+[ 1/10] https://www.instagram.com/p/POST_ID/ : unsave    : unsaved
+[ 2/10] https://www.instagram.com/p/POST_ID/ : public    : try 1 failed: ...
+[ 2/10] https://www.instagram.com/p/POST_ID/ : logged in : downloaded: 1 file in downloads/instagram
+```
+
+| Stage | Meaning |
+|---|---|
+| `public` | A download without a login |
+| `logged in` | A download with your login |
+| `stored` | Already saved on disk; nothing was requested |
+| `unsave` | The unsave result |
+| `check` | Anything else: a preview entry, a passed-over post, an invalid link, a failed CSV write |
+
+`insta-saved-page-download` also splits its totals by stage: `Downloaded 2 (public 1, logged in 1), ... failed 1 (public 0, logged in 1)`. The link column is padded for the usual 11-character post ID there, because the posts aren't known in advance; a longer ID pushes its line out.
+
 ## Supported links
 
 Links must start with `https://`. Query strings such as `?igsh=...` are accepted.

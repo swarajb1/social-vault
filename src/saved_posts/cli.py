@@ -16,6 +16,7 @@ from pathlib import Path
 from selenium.common.exceptions import WebDriverException
 
 from public_reels import cli as public_cli
+from public_reels.cli import PostLine
 from public_reels.core import parse_url, save_post, saved_record
 from public_reels.marks import FAILED, Completed, Marks
 from public_reels.store import Store
@@ -205,18 +206,20 @@ def unsave(limit: int, preview: bool) -> int:
             # Downloaded links were moved from the links file to the status file.
             lines = LINKS.read_text(encoding="utf-8-sig").split("\n")
             lines += [row["link"] for row in Marks(STATUS).rows.values()]
-            ready, notes, retry = pick_links(history, lines, log.done())
+            ready, _, retry = pick_links(history, lines, log.done())
         except (OSError, UnicodeError, ValueError, sqlite3.Error) as error:
             print(f"Error: {error}", file=sys.stderr)
             return 1
-        for note in notes:
-            print(note)
         batch = ready[:limit] if limit else ready
+        for post_id, reason in retry:  # downloads with an empty file: not in this run's count
+            PostLine.start(0, len(batch), post.POST_URL.format(post_id), link_width=public_cli.POST_LINK_WIDTH)
+            PostLine.say("check", reason)
         print(f"{len(ready)} posts in {LINKS} and {STATUS.name} are downloaded and not yet unsaved. "
               f"This run covers {len(batch)}.")
         if preview:
             for count, post_id in enumerate(batch, 1):
-                print(f"[{count}/{len(batch)}] {post.POST_URL.format(post_id)}")
+                PostLine.start(count, len(batch), post.POST_URL.format(post_id), link_width=public_cli.POST_LINK_WIDTH)
+                PostLine.say("check", "to unsave")
             print("Preview only. Chrome wasn't opened and nothing changed.")
             return 0
         if not _mark_retries(retry) or not _sync_status(history, log):  # before Chrome, so a bad status file stops the run early
@@ -227,9 +230,9 @@ def unsave(limit: int, preview: bool) -> int:
         print(f"THIS UNSAVES up to {len(batch)} posts from your Instagram account.", flush=True)
         results: Counter[str] = Counter()
 
-        def report(post_id: str, result: str) -> None:
+        def report(_post_id: str, result: str) -> None:
             results[result] += 1
-            print(f"[{results.total()}/{len(batch)}] {post.POST_URL.format(post_id)} : {RESULTS[result]}", flush=True)
+            PostLine.say("unsave", RESULTS[result])
 
         def work(browser: Browser, credentials: login.Credentials | None) -> None:
             saved.sign_in(browser, credentials)
@@ -258,11 +261,12 @@ def jar_cookie(data: dict) -> Cookie:
 
 
 def _to_handle(
-    links: list, marks: Marks, store: Store, done: set[str], failed_only: bool
+    links: list, marks: Marks, store: Store, done: set[str], failed_only: bool, invalid: list | None = None
 ) -> list[tuple[int, str, bool]]:
     """(line number, link, already downloaded) for posts to download or unsave, in the order they are handled.
 
     With failed_only, only failed posts that aren't downloaded. Otherwise also downloaded posts not yet unsaved.
+    Lines that aren't Instagram links are added to invalid, as (line number, link).
     """
     chosen: list[tuple[bool, str, int, str]] = []
     seen: set[str] = set()
@@ -272,7 +276,8 @@ def _to_handle(
         except ValueError:
             platform = post_id = None
         if platform != "instagram":
-            print(f"Line {number} {link} : skipped, not a supported Instagram link", file=sys.stderr)
+            if invalid is not None:
+                invalid.append((number, link))
             continue
         if post_id in seen:
             continue
@@ -302,16 +307,22 @@ def download(links_path: Path | None, limit: int, preview: bool) -> int:
         completed = Completed(COMPLETED)
         if links_path is None:  # failed links were moved from the links file to the status file
             links = [(0, row["link"]) for row in marks.rows.values()]
-        ready = _to_handle(links, marks, Store(public_cli.DOWNLOADS), done, failed_only=links_path is None)
+        invalid: list[tuple[int, str]] = []
+        ready = _to_handle(links, marks, Store(public_cli.DOWNLOADS), done, links_path is None, invalid)
     except (OSError, ValueError, sqlite3.Error) as error:  # before Chrome, so you don't log in for nothing
         print(f"Error: {error}", file=sys.stderr)
         return 1
     batch = ready[:limit] if limit else ready
+    widths = PostLine.widths(links)
+    for number, link in invalid:
+        PostLine.start(0, len(batch), link, number, *widths)
+        PostLine.say("check", "skipped, not a supported Instagram link", error=True)
     kind = "marked failed and not downloaded" if links_path is None else "not downloaded or not yet unsaved"
     print(f"{len(ready)} posts in {links_path or STATUS} are {kind}. This run covers {len(batch)}.")
     if preview:
-        for count, (_, link, downloaded) in enumerate(batch, 1):
-            print(f"[{count}/{len(batch)}] {link}{'  (unsave only)' if downloaded else ''}")
+        for count, (number, link, downloaded) in enumerate(batch, 1):
+            PostLine.start(count, len(batch), link, number, *widths)
+            PostLine.say("check", "unsave only" if downloaded else "to download, then unsave")
         print("Preview only. Chrome wasn't opened and nothing changed.")
         return 0
     if not batch:
@@ -346,20 +357,17 @@ def public_first(
 
     def run(link: str, store: Store, redo_empty: bool = False) -> tuple[dict, bool]:
         _, post_id, _ = parse_url(link)
+        methods[post_id] = "public"  # recorded before each try, so a failure shows its stage too
         for attempt in range(1, PUBLIC_TRIES + 1):
             try:
-                result = fetch(link, store, redo_empty)
+                return fetch(link, store, redo_empty)
             except public_cli.ERRORS as error:
                 if any(sign in str(error) for sign in public_cli.RATE_LIMIT_SIGNS):
                     raise  # the run stops and leaves the link unmarked
-                print(f"{link} : public try {attempt} failed: {error}", file=sys.stderr, flush=True)
-            else:
-                methods[post_id] = "public"
-                return result
+                PostLine.say("public", f"try {attempt} failed: {error}", error=True)
             sleep(public_cli.DOWNLOAD_PAUSE_SECONDS)
-        result = fetch(link, store, redo_empty, cookies=cookies)  # its errors meet the logged-in stop rules
         methods[post_id] = "logged_in"
-        return result
+        return fetch(link, store, redo_empty, cookies=cookies)  # its errors meet the logged-in stop rules
 
     return run
 
@@ -384,9 +392,9 @@ def _logged_in_run(log: UnsaveLog, banner: str, steps: Callable[..., int], scope
     codes: list[int] = []
     results: Counter[str] = Counter()
 
-    def report(post_id: str, result: str) -> None:
+    def report(_post_id: str, result: str) -> None:
         results[result] += 1
-        print(f"{post.POST_URL.format(post_id)} : {RESULTS[result]}", flush=True)
+        PostLine.say("unsave", RESULTS[result])
 
     with closing(history):
         if not _sync_status(history, log):
@@ -457,16 +465,17 @@ def saved_page_download(limit: int) -> int:
         while post_id:
             link = post.POST_URL.format(post_id)
             needed = _to_handle([(0, link)], marks, store, done, failed_only=False)
-            if not needed:
-                print(f"{link} : already downloaded and unsaved, passed", flush=True)
+            if not needed:  # outside the run's count, so no counter
+                PostLine.start(0, limit, link, link_width=public_cli.POST_LINK_WIDTH)
+                PostLine.say("check", "already downloaded and unsaved, passed")
             else:
                 handled += 1
-                where = f"[{handled}/{limit}] {link}"
+                PostLine.start(handled, limit, link, link_width=public_cli.POST_LINK_WIDTH)
                 record = saved_record(link, store, redo_empty=True)
                 if record:  # downloaded earlier: only the unsave is left
-                    run.keep(where, post_id, link, record)
+                    run.keep(post_id, link, record)
                 else:
-                    run.attempt(where, post_id, link)
+                    run.attempt(post_id, link)
                 if run.stopped or handled >= limit:
                     break
                 time.sleep(POST_GAP_SECONDS)

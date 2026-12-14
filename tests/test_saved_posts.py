@@ -930,7 +930,9 @@ def check_login_download(folder: Path) -> None:
         assert code == 1 and tried == ["old", "recent"] and waits == [20] and ends == [True]
         assert steps() == [("fetch", "recent"), ("open", "recent"), ("click", "recent")]
         assert Marks(status).get("old")["reason"] == "Logged in: gone" and unsave_column("old") == ""
-        assert unsave_column("recent") == "unsaved" and "https://www.instagram.com/p/recent/ : unsaved" in text
+        assert unsave_column("recent") == "unsaved" and any(
+            "https://www.instagram.com/p/recent/ " in line and line.endswith(" : unsave    : unsaved")
+            for line in text.splitlines())
         assert Completed(cli.COMPLETED).known == {"recent"} and ",logged_in," in cli.COMPLETED.read_text()
 
         # A failed CSV write means no unsave.
@@ -953,7 +955,8 @@ def check_login_download(folder: Path) -> None:
             store_post(Store(store_root), post_id, f"{base}{post_id}/")
         write_batch("b3", "b1", "b2")
         code, text = run(batch, limit=1, preview=True)
-        assert base + "b1/  (unsave only)" in text and base + "b3/" not in text
+        assert any(base + "b1/ " in line and line.endswith(" : check     : unsave only") for line in text.splitlines())
+        assert base + "b3/" not in text
         code, _ = run(batch, limit=1)
         assert code == 0 and tried == [] and steps() == [("open", "b1"), ("click", "b1")]
         write_batch("b3", "b1", "b2", "b4")
@@ -1114,7 +1117,8 @@ def check_public_first(folder: Path) -> None:
     assert calls == [("one", False), ("two", False), ("two", False), ("three", False), ("three", False),
                      ("three", True), ("four", False), ("four", False), ("four", True), ("five", False)]
     assert waits == [5, 5, 5, 5, 5]
-    assert methods == {"one": "public", "two": "public", "three": "logged_in"}
+    # The stage is recorded for a failure too: four failed logged in, five hit the rate limit while public.
+    assert methods == {"one": "public", "two": "public", "three": "logged_in", "four": "logged_in", "five": "public"}
 
     # run_saved takes the method per post.
     completed = Completed(folder / "completed.csv")
@@ -1282,7 +1286,17 @@ def check_saved_page_walk(folder: Path) -> None:
             ("click", "e"), ("arrow", "e"),
             ("fetch", "d"), ("fetch", "d"), ("fetch", "d"), ("click", "d"), ("arrow", "d"),
         ], steps
-        assert "the end of your saved posts" in text and f"{base}b/ : already downloaded and unsaved" in text
+        assert "the end of your saved posts" in text
+        post_lines = [line for line in text.splitlines() if base in line]
+        # Every line about a post has its two " : " separators in the same columns.
+        assert len({(line.index(" : "), line.index(" : ", line.index(" : ") + 1)) for line in post_lines}) == 1
+        stages = [line.split(" : ")[1].strip() for line in post_lines]
+        assert stages == ["check", "check", "public", "public", "logged in", "stored", "unsave",
+                          "public", "public", "logged in", "unsave"], stages  # a and b passed, then c, e, d
+        assert post_lines[0].startswith(" " * len("[ 1/10]")) and post_lines[1].endswith("passed")
+        assert post_lines[2].startswith(f"[ 1/10] {base}c/ ") and post_lines[-1].startswith(f"[ 3/10] {base}d/ ")
+        assert ("Downloaded 1 (public 0, logged in 1), already saved 1, failed 1 (public 0, logged in 1), "
+                "invalid lines 0.") in text
         assert drivers[-1].server == {"a": "saved", "b": "saved", "c": "saved", "e": "not_saved", "d": "not_saved"}
         rows = (folder / "completed.csv").read_text(encoding="utf-8-sig").splitlines()[1:]
         assert [row.split(",")[2] for row in rows] == ["public", "logged_in"] and rows[1].startswith("d,")

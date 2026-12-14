@@ -8,6 +8,7 @@ import sqlite3
 import sys
 import tempfile
 import time
+from collections import Counter
 from collections.abc import Callable
 from functools import partial
 from pathlib import Path
@@ -139,9 +140,41 @@ def move_links(source: Path, links_path: Path, status_path: Path, count: int) ->
     return 0
 
 
-def _where(number: int, link: str) -> str:
-    """"Line 3 LINK". Line 0 is a link taken from the status file, not the links file."""
-    return f"Line {number} {link}" if number else link
+STAGES = {"public": "public", "logged_in": "logged in"}  # completed.csv's method, as the stage column shows it
+STAGE_WIDTH = len("logged in")
+POST_LINK_WIDTH = len("https://www.instagram.com/p/ABCDEFGHIJK/")  # the usual post link, 11 character ID
+
+
+class PostLine:
+    """Lines about one post: "[ 2/10] Line  3 LINK : stage : message", every column padded so they line up.
+
+    A space stays on both sides of the link, so a click opens it.
+    """
+
+    # ponytail: the current post is kept here, shared, so the download, the public tries and the unsave, which live
+    # in different modules, print the same prefix. Fine while posts are handled one at a time; pass it around if not.
+    prefix = ""
+
+    @staticmethod
+    def widths(links: list[tuple[int, str]]) -> tuple[int, int]:
+        """(line number width, link width) for a list of (line number, link). Line number 0 means none."""
+        numbers = [number for number, _ in links if number]
+        return (len(str(max(numbers))) if numbers else 0), max((len(link) for _, link in links), default=0)
+
+    @classmethod
+    def start(cls, count: int, total: int, link: str, number: int = 0, line_width: int = 0, link_width: int = 0):
+        """Begin a post's lines. count 0 leaves the counter blank, for a note about a post outside the run's count.
+
+        With line_width, every line has room for "Line N"; number 0 (a link from the status file) leaves it blank.
+        """
+        digits = len(str(total))
+        counter = f"[{count:>{digits}}/{total}]" if count else " " * (digits * 2 + 3)
+        line = (f"Line {number:>{line_width}} " if number else " " * (line_width + 6)) if line_width else ""
+        cls.prefix = f"{counter} {line}{link:<{link_width}}"
+
+    @classmethod
+    def say(cls, stage: str, text: str, error: bool = False) -> None:
+        print(f"{cls.prefix} : {stage:<{STAGE_WIDTH}} : {text}", file=sys.stderr if error else sys.stdout, flush=True)
 
 
 def _saved_text(record: dict) -> str:
@@ -158,24 +191,28 @@ def download(links_path: Path = LINKS) -> int:
     session = SessionCsv(DOWNLOADS / "sessions")
     failures = 0
     pause = False  # an already saved post makes no request, so nothing to wait after
+    line_width, link_width = PostLine.widths(links)
     for count, (number, link) in enumerate(links, 1):
         if pause:
             time.sleep(DOWNLOAD_PAUSE_SECONDS)
         pause = True
-        where = f"[{count}/{len(links)}] {_where(number, link)}"
+        PostLine.start(count, len(links), link, number, line_width, link_width)
         try:
             record, downloaded = save_post(link, store)
             pause = downloaded
         except ERRORS as error:
             failures += 1
-            print(f"{where} : failed: {error}", file=sys.stderr)
+            PostLine.say("public", f"failed: {error}", error=True)
             continue
-        print(f"{where} : {'downloaded' if downloaded else 'already saved'}: {_saved_text(record)}", flush=True)
+        if downloaded:
+            PostLine.say("public", f"downloaded: {_saved_text(record)}")
+        else:
+            PostLine.say("stored", f"already saved: {_saved_text(record)}")
         try:
             session.add(record)
         except OSError as error:
             failures += 1
-            print(f"{where} : the post is saved, but the CSV write failed: {error}", file=sys.stderr)
+            PostLine.say("check", f"the post is saved, but the CSV write failed: {error}", error=True)
 
     if session.created:
         print(f"Session CSV: {session.path}")
@@ -241,7 +278,11 @@ class SavedRun:
         self.on_available, self.on_marked, self.completed, self.method = on_available, on_marked, completed, method
         self.session = SessionCsv(DOWNLOADS / "sessions")
         self.failures = self.downloaded = self.already = self.in_a_row = 0
+        self.by_stage: Counter[tuple[str, str]] = Counter()  # (stage, "downloaded" or "failed")
         self.stopped = ""  # why the run must stop; empty while it may go on
+
+    def _stage(self, post_id: str) -> str:
+        return STAGES.get(self.method if isinstance(self.method, str) else self.method(post_id) or "", "public")
 
     def finish(self, post_id: str, link: str, record: dict, fresh: bool = False) -> bool:
         """A post is available only once its description CSV row is also written. fresh: this run downloaded it."""
@@ -249,7 +290,7 @@ class SavedRun:
             self.session.add(record)
         except OSError as error:
             self.marks.mark(post_id, link, FAILED, f"The post is saved, but the CSV write failed: {error}")
-            print(f"{link} : the post is saved, but the CSV write failed: {error}", file=sys.stderr)
+            PostLine.say("check", f"the post is saved, but the CSV write failed: {error}", error=True)
             self.on_marked(post_id)
             return False
         mark = self.marks.get(post_id)
@@ -263,20 +304,22 @@ class SavedRun:
             self.on_available(post_id)
         return True
 
-    def keep(self, where: str, post_id: str, link: str, record: dict) -> None:
-        """A post that is already saved: no network."""
-        print(f"{where} : already saved: {_saved_text(record)}", flush=True)
+    def keep(self, post_id: str, link: str, record: dict) -> None:
+        """A post that is already saved: no network. PostLine.start comes first."""
+        PostLine.say("stored", f"already saved: {_saved_text(record)}")
         if self.finish(post_id, link, record):
             self.already += 1
         else:
             self.failures += 1
 
-    def attempt(self, where: str, post_id: str, link: str) -> None:
-        """Download one post. Sets stopped when the run must not go on."""
+    def attempt(self, post_id: str, link: str) -> None:
+        """Download one post. Sets stopped when the run must not go on. PostLine.start comes first."""
         try:
             record, fresh = self.fetch(link, self.store, redo_empty=True)
         except ERRORS as error:
-            print(f"{where} : failed: {error}", file=sys.stderr, flush=True)
+            stage = self._stage(post_id)
+            self.by_stage[stage, "failed"] += 1
+            PostLine.say(stage, f"failed: {error}", error=True)
             if any(sign in str(error) for sign in self.stop_signs):
                 if any(sign in str(error) for sign in RATE_LIMIT_SIGNS):
                     self.stopped = ("Instagram is limiting requests. That link was not marked. "
@@ -293,7 +336,9 @@ class SavedRun:
             self.marks.mark(post_id, link, FAILED, f"{self.reason_prefix}{error}")
             self.on_marked(post_id)
         else:
-            print(f"{where} : downloaded: {_saved_text(record)}", flush=True)
+            stage = self._stage(post_id)
+            self.by_stage[stage, "downloaded"] += 1
+            PostLine.say(stage, f"downloaded: {_saved_text(record)}")
             if self.finish(post_id, link, record, fresh):
                 self.downloaded += 1
                 self.in_a_row = 0
@@ -309,8 +354,12 @@ class SavedRun:
         if self.session.created:
             print(f"Session CSV: {self.session.path}")
         print(f"Status file: {self.marks.path}")
-        print(f"Downloaded {self.downloaded}, already saved {self.already}, failed {self.failures}, "
-              f"invalid lines {invalid}.")
+        downloaded, failed = str(self.downloaded), str(self.failures)
+        if not isinstance(self.method, str):  # the stage can differ per post: totals per stage too
+            def split(outcome: str) -> str:
+                return ", ".join(f"{stage} {self.by_stage[stage, outcome]}" for stage in STAGES.values())
+            downloaded, failed = f"{downloaded} ({split('downloaded')})", f"{failed} ({split('failed')})"
+        print(f"Downloaded {downloaded}, already saved {self.already}, failed {failed}, invalid lines {invalid}.")
         if skipped:
             print(f"Skipped {skipped} marked failed earlier. Use RETRY=1 to try them again.")
         if waiting:
@@ -339,7 +388,8 @@ def run_saved(
     """The saved links loop over a list. See SavedRun for the options. A link numbered 0 came from the status file."""
     run = SavedRun(marks, store, fetch, stop_signs, max_failures, reason_prefix, on_available, on_marked,
                    completed, method)
-    invalid = skipped = 0
+    invalid: list[tuple[int, str, str]] = []
+    skipped = 0
     seen: set[str] = set()
     saved: list[tuple[int, str, str, dict]] = []
     pending: list[tuple[int, str, str]] = []
@@ -349,8 +399,7 @@ def run_saved(
             if platform != "instagram":
                 raise ValueError("Unsupported URL: this file is for Instagram links only")
         except ValueError as error:
-            invalid += 1
-            print(f"{_where(number, link)} : failed: {error}", file=sys.stderr)
+            invalid.append((number, link, str(error)))  # printed once the run's count is known
             continue
         if post_id in seen:
             continue
@@ -368,22 +417,28 @@ def run_saved(
     pending.sort(key=lambda entry: last_failure(marks, entry[1]))
     batch = pending[:limit] if limit else pending
     total = len(saved) + len(batch)
+    widths = PostLine.widths(links)
+    for number, link, error in invalid:
+        PostLine.start(0, total, link, number, *widths)
+        PostLine.say("check", f"failed: {error}", error=True)
 
     for count, (number, post_id, link, record) in enumerate(saved, 1):  # no network, so no pause and no limit
-        run.keep(f"[{count}/{total}] {_where(number, link)}", post_id, link, record)
+        PostLine.start(count, total, link, number, *widths)
+        run.keep(post_id, link, record)
 
     attempted = 0
     for count, (number, post_id, link) in enumerate(batch, len(saved) + 1):
         if attempted:
             time.sleep(random.uniform(*pause_seconds))
         attempted += 1
-        run.attempt(f"[{count}/{total}] {_where(number, link)}", post_id, link)
+        PostLine.start(count, total, link, number, *widths)
+        run.attempt(post_id, link)
         if run.stopped:
             break
 
     # A rate limited link was not marked, so it is still waiting.
     waiting = len(pending) - attempted + (1 if run.stopped.startswith("Instagram is limiting") else 0)
-    return run.summary(invalid, skipped, waiting)
+    return run.summary(len(invalid), skipped, waiting)
 
 
 def _limit(text: str) -> int:

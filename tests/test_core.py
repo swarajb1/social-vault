@@ -516,8 +516,28 @@ def check_move_links(folder: Path) -> None:
     assert source.read_text() == "\n" + fb and links.read_text().endswith(ig("reel", "b") + "\n")
 
 
+def check_post_lines() -> None:
+    """Every post line's " : " separators sit in the same columns, whatever the counter, line number or link."""
+    short, long = "https://www.instagram.com/p/A/", "https://www.instagram.com/reel/ABCDEFGHIJK/?igsh=xyz"
+    links = [(3, short), (12, long), (0, short)]  # line 0: a link from the status file
+    output = io.StringIO()
+    with contextlib.redirect_stdout(output):
+        for count, (number, link) in enumerate(links, 1):
+            cli.PostLine.start(count, 10, link, number, *cli.PostLine.widths(links))
+            cli.PostLine.say("logged in" if count == 2 else "public", "downloaded: x")
+        cli.PostLine.start(0, 10, short, 5, *cli.PostLine.widths(links))  # a note outside the count
+        cli.PostLine.say("check", "failed: y")
+    lines = output.getvalue().splitlines()
+    assert len({(line.index(" : "), line.index(" : ", line.index(" : ") + 1)) for line in lines}) == 1, lines
+    assert lines[0].startswith(f"[ 1/10] Line  3 {short} ") and lines[1].startswith(f"[ 2/10] Line 12 {long} : ")
+    assert lines[2].startswith(f"[ 3/10] {' ' * len('Line 12 ')}{short} ")
+    assert lines[3].startswith(f"{' ' * len('[ 1/10]')} Line  5 {short} ")
+    assert lines[1].endswith(" : logged in : downloaded: x") and lines[0].endswith(" : public    : downloaded: x")
+
+
 if __name__ == "__main__":
     check_error_messages()
+    check_post_lines()
     check_picture_rules()
     check_parse_url()
     check_names()

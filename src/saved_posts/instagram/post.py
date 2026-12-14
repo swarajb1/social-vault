@@ -9,6 +9,7 @@ from collections.abc import Callable
 
 from selenium.webdriver.common.keys import Keys
 
+from public_reels.cli import POST_LINK_WIDTH, PostLine
 from saved_posts.instagram.browser import Browser, StopRun
 from saved_posts.unsave import UnsaveLog
 
@@ -94,7 +95,7 @@ def unsave_one(
         browser.open(POST_URL.format(post_id))
     state = wait_for_button(browser, post_id, scope)
     if state is None:
-        print(f"{POST_URL.format(post_id)} : page had {browser.driver.execute_script(describe)}", flush=True)
+        PostLine.say("unsave", f"page had {browser.driver.execute_script(describe)}")
     if state != "saved":
         result = state or "skipped"
         log.write(post_id, result)
@@ -158,7 +159,8 @@ def unsave_posts(
 ) -> None:
     """Work through the links."""
     unsave = unsaver(browser, qualifies, log, report)
-    for post_id in post_ids:
+    for count, post_id in enumerate(post_ids, 1):
+        PostLine.start(count, len(post_ids), POST_URL.format(post_id), link_width=POST_LINK_WIDTH)
         unsave(post_id)
 
 
