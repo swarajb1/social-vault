@@ -1147,6 +1147,18 @@ def check_public_first(folder: Path) -> None:
     rows = (folder / "completed.csv").read_text(encoding="utf-8-sig").splitlines()
     assert code == 0 and rows[1:] == [f"a,{base}a/,public,t", f"b,{base}b/,logged_in,t"], rows
 
+    # A handled post leaves the move-links source; other lines stay byte for byte. No file: nothing to do.
+    original, cli.ORIGINAL = cli.ORIGINAL, folder / "original.txt"
+    try:
+        cli.ORIGINAL.write_text(f"# keep\n{base}a/\n{base}b/?igsh=x\n{base}a/?img_index=2\n")
+        cli._drop_original("a")
+        assert cli.ORIGINAL.read_text() == f"# keep\n{base}b/?igsh=x\n"
+        cli.ORIGINAL.unlink()
+        cli._drop_original("a")
+        assert not cli.ORIGINAL.exists()
+    finally:
+        cli.ORIGINAL = original
+
 
 if __name__ == "__main__":
     check_pacing_and_collect()

@@ -30,6 +30,7 @@ STATUS = PRIVATE / "status.csv"  # also written by the saved links download
 SAVED_URL = PRIVATE / "saved_url.txt"
 UNSAVE_LOG = PRIVATE / "unsave_log.jsonl"
 COMPLETED = PRIVATE / "completed.csv"  # also written by the saved links download
+ORIGINAL = Path("private_data/saved_posts_original.txt")  # the source of insta-move-links
 LOGIN_FILE = Path("zz_saved/logins/insta.json")
 HISTORY = Path("downloads/vault.db")
 DEFAULT_SCROLLS = 5
@@ -360,10 +361,12 @@ def _logged_in_run(
     choose: Callable[[Browser, login.Credentials | None, Marks, Store], list],
     fetch_for: Callable[[list[Cookie]], Callable],
     method: str | Callable[[str], str],
+    on_marked: Callable[[str], None] = lambda _post_id: None,
 ) -> int:
     """Log in, download the posts choose() returns, and unsave each once it is downloaded.
 
     choose logs in and returns (line number, link, already downloaded) entries.
+    on_marked(post_id) runs once the post has a row in the status file, before its unsave.
     """
     try:
         history = open_history(HISTORY)
@@ -405,7 +408,7 @@ def _logged_in_run(
                     retry_failed=True, fetch=fetch_for(cookies),
                     pause_seconds=(POST_GAP_SECONDS, POST_GAP_SECONDS), stop_signs=LOGGED_IN_STOP_SIGNS,
                     max_failures=LOGGED_IN_MAX_FAILURES, reason_prefix="Logged in: ",
-                    on_available=unsave_unfinished, completed=completed, method=method,
+                    on_available=unsave_unfinished, on_marked=on_marked, completed=completed, method=method,
                 ))
             except SessionLost:
                 raise StopRun("Instagram ended the login session. That link was not marked.") from None
@@ -419,6 +422,12 @@ def _logged_in_run(
             synced = _sync_status(history, log)
     print(", ".join(f"{text}: {results[result]}" for result, text in RESULTS.items()) + f". Log: {UNSAVE_LOG}")
     return 0 if finished and synced and codes == [0] else 1
+
+
+def _drop_original(post_id: str) -> None:
+    """Take the post's lines out of the move-links source, so insta-move-links doesn't bring it back."""
+    if ORIGINAL.is_file():
+        public_cli.remove_link(ORIGINAL, post_id)
 
 
 def saved_page_download(limit: int) -> int:
@@ -454,7 +463,7 @@ def saved_page_download(limit: int) -> int:
 
     return _logged_in_run(
         log, done, completed, f"THIS DOWNLOADS, THEN UNSAVES, up to {limit} posts from your saved page.",
-        choose, lambda cookies: public_first(cookies, methods), methods.get,
+        choose, lambda cookies: public_first(cookies, methods), methods.get, on_marked=_drop_original,
     )
 
 
