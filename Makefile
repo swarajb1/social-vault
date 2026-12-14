@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := help
-.PHONY: help install download insta-saved-download insta-login-download insta-collect insta-unsave insta-unsave-list insta-move-links test
+.PHONY: help install download insta-saved-download insta-login-download insta-saved-page-download insta-collect insta-unsave insta-unsave-list insta-move-links test
 
 SAVED := private_data/saved-posts/instagram
 LIMIT ?= 10
@@ -7,7 +7,7 @@ SCROLLS ?= 5
 COUNT ?= 200
 
 help: ## Show this help (public posts only; Facebook: reels only)
-	@grep -E '^[a-z-]+:.*## ' $(firstword $(MAKEFILE_LIST)) | awk -F ':.*## ' '{printf "  make %-21s %s\n", $$1, $$2}'
+	@grep -E '^[a-z-]+:.*## ' $(firstword $(MAKEFILE_LIST)) | awk -F ':.*## ' '{n[NR] = $$1; d[NR] = $$2; if (length($$1) > w) w = length($$1)} END {for (i = 1; i <= NR; i++) printf "  make %-*s  %s\n", w, n[i], d[i]}'
 
 install: ## Install dependencies with Poetry
 	poetry install
@@ -22,6 +22,9 @@ insta-saved-download: ## Download and mark saved Instagram links (LIMIT=10 or al
 insta-login-download: ## LOGS IN, downloads, UNSAVES (LIMIT=10 or all, PREVIEW=1, FILE=links file)
 	poetry run saved-posts instagram download --limit "$(LIMIT)" $(if $(PREVIEW),--preview) \
 		$(if $(FILE),--links "$(FILE)")
+
+insta-saved-page-download: ## LOGS IN, walks saved posts with the right arrow: download (public, 1 retry, then logged in), UNSAVE (LIMIT=10)
+	poetry run saved-posts instagram saved-download --limit "$(LIMIT)"
 
 insta-collect: ## Log in, add saved post links to the saved links file (SCROLLS=5 or all)
 	poetry run saved-posts instagram collect --scrolls "$(SCROLLS)"

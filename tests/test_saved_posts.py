@@ -469,6 +469,8 @@ class PostDriver(FakeDriver):
                             "both": (1, 1)}.get(self.shown, (1, 0))
             return {"host": "evil.example" if self.shown == "elsewhere" else "www.instagram.com",
                     "post": "another" if self.shown == "another" else self.post, "remove": remove, "save": save}
+        if script == post.DESCRIBE_PAGE:
+            return {"labels": ["Like"]}
         assert script == post.CLICK_REMOVE and arguments == (self.post,)
         # The attempt is already on disk when the click happens.
         last = json.loads(self.log_file.read_text().splitlines()[-1])
@@ -928,7 +930,9 @@ def check_login_download(folder: Path) -> None:
         assert code == 1 and tried == ["old", "recent"] and waits == [20] and ends == [True]
         assert steps() == [("fetch", "recent"), ("open", "recent"), ("click", "recent")]
         assert Marks(status).get("old")["reason"] == "Logged in: gone" and unsave_column("old") == ""
-        assert unsave_column("recent") == "unsaved" and "https://www.instagram.com/p/recent/ : unsaved" in text
+        assert unsave_column("recent") == "unsaved" and any(
+            "https://www.instagram.com/p/recent/ " in line and line.endswith(" : unsave    : unsaved")
+            for line in text.splitlines())
         assert Completed(cli.COMPLETED).known == {"recent"} and ",logged_in," in cli.COMPLETED.read_text()
 
         # A failed CSV write means no unsave.
@@ -951,7 +955,8 @@ def check_login_download(folder: Path) -> None:
             store_post(Store(store_root), post_id, f"{base}{post_id}/")
         write_batch("b3", "b1", "b2")
         code, text = run(batch, limit=1, preview=True)
-        assert base + "b1/  (unsave only)" in text and base + "b3/" not in text
+        assert any(base + "b1/ " in line and line.endswith(" : check     : unsave only") for line in text.splitlines())
+        assert base + "b3/" not in text
         code, _ = run(batch, limit=1)
         assert code == 0 and tried == [] and steps() == [("open", "b1"), ("click", "b1")]
         write_batch("b3", "b1", "b2", "b4")
@@ -1070,6 +1075,247 @@ def check_link_file(folder: Path) -> None:
     assert urlsplit(SAVED_URL).path == SAVED_PATH
 
 
+def check_public_first(folder: Path) -> None:
+    """Public, one public retry, then logged in. The method used reaches completed.csv per post."""
+    folder.mkdir()
+    base = "https://www.instagram.com/p/"
+    calls: list[tuple[str, bool]] = []
+    fails: dict[str, int] = {}  # post ID: how many calls fail before one succeeds
+    errors: dict[str, Exception] = {}
+
+    def fake_save(link, store, redo_empty=False, cookies=()):
+        post_id = core.parse_url(link)[1]
+        calls.append((post_id, bool(cookies)))
+        if fails.get(post_id, 0) > 0:
+            fails[post_id] -= 1
+            raise errors.get(post_id, video.ReelError("login required"))
+        return {"post_id": post_id, "downloaded_at": "t", "files": [f"{post_id}.jpg"]}, True
+
+    waits: list[int] = []
+    methods: dict[str, str] = {}
+    fetch = cli.public_first(["cookie"], methods, fetch=fake_save, sleep=waits.append)
+    with contextlib.redirect_stderr(io.StringIO()):
+        fetch(base + "one/", None)  # public at once
+        fails["two"] = 1
+        fetch(base + "two/", None)  # public on the retry
+        fails["three"] = 2
+        fetch(base + "three/", None)  # logged in
+        fails["four"] = 3
+        try:
+            fetch(base + "four/", None)  # everything fails: the logged-in error goes up
+        except video.ReelError:
+            pass
+        else:
+            raise AssertionError("expected the logged-in error")
+        fails["five"], errors["five"] = 1, video.ReelError("HTTP Error 429: Too Many Requests")
+        try:
+            fetch(base + "five/", None)  # a public rate limit: no retry, no login
+        except video.ReelError:
+            pass
+        else:
+            raise AssertionError("expected the rate limit")
+    assert calls == [("one", False), ("two", False), ("two", False), ("three", False), ("three", False),
+                     ("three", True), ("four", False), ("four", False), ("four", True), ("five", False)]
+    assert waits == [5, 5, 5, 5, 5]
+    # The stage is recorded for a failure too: four failed logged in, five hit the rate limit while public.
+    assert methods == {"one": "public", "two": "public", "three": "logged_in", "four": "logged_in", "five": "public"}
+
+    # run_saved takes the method per post.
+    completed = Completed(folder / "completed.csv")
+    originals = public_cli.DOWNLOADS, public_cli.time.sleep, public_cli.SessionCsv
+    public_cli.DOWNLOADS, public_cli.time.sleep = folder / "downloads", lambda _: None
+
+    class NoCsv:
+        created = False
+
+        def __init__(self, _path) -> None:
+            pass
+
+        def add(self, _record) -> None:
+            pass
+
+    public_cli.SessionCsv = NoCsv
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            code = public_cli.run_saved(
+                [(0, base + "a/"), (0, base + "b/")], Marks(folder / "status.csv"), Store(folder / "downloads"),
+                limit=0, retry_failed=True, fetch=lambda link, *_a, **_k: fake_save(link, None),
+                completed=completed, method={"a": "public", "b": "logged_in"}.get,
+            )
+    finally:
+        public_cli.DOWNLOADS, public_cli.time.sleep, public_cli.SessionCsv = originals
+    rows = (folder / "completed.csv").read_text(encoding="utf-8-sig").splitlines()
+    assert code == 0 and rows[1:] == [f"a,{base}a/,public,t", f"b,{base}b/,logged_in,t"], rows
+
+    # A handled post leaves the move-links source; other lines stay byte for byte. No file: nothing to do.
+    original, cli.ORIGINAL = cli.ORIGINAL, folder / "original.txt"
+    try:
+        cli.ORIGINAL.write_text(f"# keep\n{base}a/\n{base}b/?igsh=x\n{base}a/?img_index=2\n")
+        cli._drop_original("a")
+        assert cli.ORIGINAL.read_text() == f"# keep\n{base}b/?igsh=x\n"
+        cli.ORIGINAL.unlink()
+        cli._drop_original("a")
+        assert not cli.ORIGINAL.exists()
+    finally:
+        cli.ORIGINAL = original
+
+
+class WindowDriver(FakeDriver):
+    """The saved page's post window. posts are in saved order; the right arrow moves along them and stops at the end.
+
+    server says whether Instagram has each post saved; the window shows that.
+    """
+
+    def __init__(self, posts: list[str], log: list, log_file: Path) -> None:
+        super().__init__([[]], log)
+        self.posts, self.log_file = posts, log_file
+        self.server = dict.fromkeys(posts, "saved")
+        self.index: int | None = None  # no window open yet
+        self.sticks = True
+
+        class Focused:
+            @staticmethod
+            def send_keys(key):
+                assert key == Keys.ARROW_RIGHT
+                self.log.append(("arrow", self.posts[self.index]))
+                self.index = min(self.index + 1, len(self.posts) - 1)
+
+        self.switch_to = type("SwitchTo", (), {"active_element": Focused})
+
+    def get_cookies(self):
+        return [cookie_dict("sessionid", "TOPSECRET")]
+
+    def execute_script(self, script, *arguments):
+        if script == READY_STATE:
+            return "complete"
+        if script == PAGE_STATE:
+            return {"password": False, "text": ""}
+        if script == post.OPEN_FIRST:
+            self.index = 0
+            return "/p/x/"
+        shown = None if self.index is None else self.posts[self.index]
+        if script == post.WINDOW_POST:
+            return {"host": "www.instagram.com", "post": shown, "window": shown is not None}
+        if script == post.WINDOW_BUTTON:
+            remove, save = (1, 0) if self.server[shown] == "saved" else (0, 1)
+            return {"host": "www.instagram.com", "post": shown, "remove": remove, "save": save}
+        if script == post.DESCRIBE_WINDOW:
+            return {"labels": []}
+        assert script == post.WINDOW_REMOVE and arguments == (shown,), script
+        last = json.loads(self.log_file.read_text().splitlines()[-1])
+        assert (last["post_id"], last["result"]) == (shown, "attempt")  # on disk before the click
+        self.log.append(("click", shown))
+        if self.sticks:
+            self.server[shown] = "not_saved"
+        return True
+
+
+def check_saved_page_walk(folder: Path) -> None:
+    """Open the first saved post, then per post: download, unsave in the window, right arrow. No link is opened."""
+    folder.mkdir()
+    base = "https://www.instagram.com/p/"
+    store_root, status, log_file = folder / "downloads", folder / "status.csv", folder / "unsave.jsonl"
+    actions: list = []
+    broken: set[str] = set()  # every try fails
+    login_only: set[str] = set()  # public tries fail
+
+    def store_post(post_id):
+        store = Store(store_root)
+        source = store.new_work_dir() / "x"
+        source.write_text("data")
+        record = {"platform": "instagram", "post_id": post_id, "source_url": f"{base}{post_id}/", "account": "a",
+                  "caption": "c", "upload_date": None, "duration": None, "downloaded_at": "t"}
+        return store.save([(source, f"{post_id}.jpg")], record, False)
+
+    def fake_save(link, store, redo_empty=False, cookies=()):
+        post_id = core.parse_url(link)[1]
+        actions.append(("fetch", post_id))
+        if post_id in broken or (post_id in login_only and not cookies):
+            raise video.ReelError("gone")
+        return store_post(post_id), True
+
+    # b was downloaded and unsaved before; e was downloaded but is still saved.
+    store_post("b")
+    store_post("e")
+    UnsaveLog(log_file).write("b", "unsaved")
+    original = folder / "original.txt"
+    drivers: list[WindowDriver] = []
+
+    @contextlib.contextmanager
+    def fake_chrome():
+        drivers.append(WindowDriver(["a", "b", "c", "e", "d"], actions, log_file))
+        yield drivers[-1]
+
+    def log_in(browser, _url_file, credentials=None):
+        browser.login_prompted = False
+        return SAVED_URL
+
+    originals = (cli.STATUS, cli.UNSAVE_LOG, cli.HISTORY, cli.LOGIN_FILE, cli.COMPLETED, cli.ORIGINAL, cli.chrome,
+                 cli.Browser, cli.save_post, saved.log_in, saved.end_session, public_cli.DOWNLOADS,
+                 public_cli.time.sleep, public_cli.shutil.which)
+    cli.STATUS, cli.UNSAVE_LOG, cli.HISTORY = status, log_file, store_root / "vault.db"
+    cli.LOGIN_FILE, cli.COMPLETED, cli.ORIGINAL = folder / "no-login.json", folder / "completed.csv", original
+    cli.chrome, cli.save_post = fake_chrome, fake_save
+    cli.Browser = lambda driver: Browser(driver, sleep=lambda _: None)
+    saved.log_in, saved.end_session = log_in, lambda _browser: True
+    public_cli.DOWNLOADS, public_cli.time.sleep = store_root, lambda seconds: actions.append(("gap", seconds))
+    public_cli.shutil.which = lambda tool: tool
+
+    def run(limit):
+        actions.clear()
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
+            code = cli.saved_page_download(limit)
+        assert "TOPSECRET" not in output.getvalue()
+        return code, [(kind, value) for kind, value in actions if kind != "gap"], output.getvalue()
+
+    try:
+        # LIMIT=1: the first post only, with no arrow after it.
+        original.write_text(f"# keep\n{base}a/\n{base}c/\n{base}z/\n")
+        code, steps, _ = run(1)
+        assert code == 0 and steps == [("fetch", "a"), ("click", "a")], steps
+        assert drivers[-1].server["a"] == "not_saved"
+
+        # The rest: b is passed, c fails every try and stays saved, e is only unsaved, d needs the login.
+        broken.add("c")
+        login_only.add("d")
+        code, steps, text = run(10)
+        assert code == 1 and steps == [
+            ("arrow", "a"), ("arrow", "b"),
+            ("fetch", "c"), ("fetch", "c"), ("fetch", "c"), ("arrow", "c"),
+            ("click", "e"), ("arrow", "e"),
+            ("fetch", "d"), ("fetch", "d"), ("fetch", "d"), ("click", "d"), ("arrow", "d"),
+        ], steps
+        assert "the end of your saved posts" in text
+        post_lines = [line for line in text.splitlines() if base in line]
+        # Every line about a post has its two " : " separators in the same columns.
+        assert len({(line.index(" : "), line.index(" : ", line.index(" : ") + 1)) for line in post_lines}) == 1
+        stages = [line.split(" : ")[1].strip() for line in post_lines]
+        assert stages == ["check", "check", "public", "public", "logged in", "stored", "unsave",
+                          "public", "public", "logged in", "unsave"], stages  # a and b passed, then c, e, d
+        assert post_lines[0].startswith(" " * len("[ 1/10]")) and post_lines[1].endswith("passed")
+        assert post_lines[2].startswith(f"[ 1/10] {base}c/ ") and post_lines[-1].startswith(f"[ 3/10] {base}d/ ")
+        assert ("Downloaded 1 (public 0, logged in 1), already saved 1, failed 1 (public 0, logged in 1), "
+                "invalid lines 0.") in text
+        assert drivers[-1].server == {"a": "saved", "b": "saved", "c": "saved", "e": "not_saved", "d": "not_saved"}
+        rows = (folder / "completed.csv").read_text(encoding="utf-8-sig").splitlines()[1:]
+        assert [row.split(",")[2] for row in rows] == ["public", "logged_in"] and rows[1].startswith("d,")
+        assert Marks(status).get("c")["reason"] == "Logged in: gone"
+        assert original.read_text() == f"# keep\n{base}z/\n"  # a and c were marked, so they left the file
+
+        # The window still shows the post as saved after the click: unconfirmed, and never a second click.
+        driver = WindowDriver(["f"], [], folder / "window.jsonl")
+        driver.index, driver.sticks = 0, False
+        with contextlib.redirect_stdout(io.StringIO()):
+            result = post.unsave_one(Browser(driver, sleep=lambda _: None), "f", lambda _: True,
+                                     UnsaveLog(driver.log_file), post.WINDOW)
+        assert result == "unconfirmed" and driver.log == [("click", "f")]
+    finally:
+        (cli.STATUS, cli.UNSAVE_LOG, cli.HISTORY, cli.LOGIN_FILE, cli.COMPLETED, cli.ORIGINAL, cli.chrome,
+         cli.Browser, cli.save_post, saved.log_in, saved.end_session, public_cli.DOWNLOADS,
+         public_cli.time.sleep, public_cli.shutil.which) = originals
+
+
 if __name__ == "__main__":
     check_pacing_and_collect()
     check_stops()
@@ -1084,4 +1330,6 @@ if __name__ == "__main__":
         check_unsave_command(Path(temporary) / "command")
         check_session_cookies(Path(temporary) / "items")
         check_login_download(Path(temporary) / "login-download")
+        check_public_first(Path(temporary) / "public-first")
+        check_saved_page_walk(Path(temporary) / "walk")
     print("saved posts checks passed")
