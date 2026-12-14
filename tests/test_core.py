@@ -527,7 +527,16 @@ def check_post_lines() -> None:
             cli.PostLine.say("logged in" if count == 2 else "public", "downloaded: x")
         cli.PostLine.start(0, 10, short, 5, *cli.PostLine.widths(links))  # a note outside the count
         cli.PostLine.say("check", "failed: y")
+        cli.PostLine.start(85, 100, "https://www.instagram.com/p/Dg3ZjAwheHG/", link_width=cli.POST_LINK_WIDTH)
+        reason = "ERROR: [Instagram] Dg3ZjAwheHG: This content isn't available to everyone: It can't be seen by"
+        cli.PostLine.say("public", f"try 2 failed: {reason} certain audiences.\nOnly public posts are supported.")
     lines = output.getvalue().splitlines()
+    lines, (first, *rest) = lines[:4], lines[4:]
+    assert first.startswith("[ 85/100] https://www.instagram.com/p/Dg3ZjAwheHG/ : public    : try 2 failed: ERROR: ")
+    column = first.index("try 2")
+    assert rest and all(len(row) <= cli.LINE_LIMIT for row in [first, *rest]), [first, *rest]
+    assert all(row[:column].isspace() and not row[column].isspace() for row in rest), rest
+    assert " ".join(row.strip() for row in [first[column:], *rest]).endswith("audiences. Only public posts are supported.")
     assert len({(line.index(" : "), line.index(" : ", line.index(" : ") + 1)) for line in lines}) == 1, lines
     assert lines[0].startswith(f"[ 1/10] Line  3 {short} ") and lines[1].startswith(f"[ 2/10] Line 12 {long} : ")
     assert lines[2].startswith(f"[ 3/10] {' ' * len('Line 12 ')}{short} ")

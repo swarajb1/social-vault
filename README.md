@@ -72,7 +72,7 @@ The `insta-login-download`, `insta-saved-page-download`, `insta-collect` and `in
 
 ### Terminal lines
 
-Every line about a post has the same columns, padded so they line up: the counter, `Line N` when the link came from a links file, the link, the stage, then the message. A note about a post outside the run's count leaves the counter blank.
+Every line about a post has the same columns, padded so they line up: the counter, `Line N` when the link came from a links file, the link, the stage, then the message. A note about a post outside the run's count leaves the counter blank. A line wraps at 150 characters, and each wrapped row starts under the message column.
 
 ```text
 [ 1/10] https://www.instagram.com/p/POST_ID/ : public    : downloaded: 9 files in downloads/instagram

@@ -7,6 +7,7 @@ import shutil
 import sqlite3
 import sys
 import tempfile
+import textwrap
 import time
 from collections import Counter
 from collections.abc import Callable
@@ -143,6 +144,7 @@ def move_links(source: Path, links_path: Path, status_path: Path, count: int) ->
 STAGES = {"public": "public", "logged_in": "logged in"}  # completed.csv's method, as the stage column shows it
 STAGE_WIDTH = len("logged in")
 POST_LINK_WIDTH = len("https://www.instagram.com/p/ABCDEFGHIJK/")  # the usual post link, 11 character ID
+LINE_LIMIT = 150  # a longer post line wraps, its next rows starting under the message column
 
 
 class PostLine:
@@ -174,7 +176,12 @@ class PostLine:
 
     @classmethod
     def say(cls, stage: str, text: str, error: bool = False) -> None:
-        print(f"{cls.prefix} : {stage:<{STAGE_WIDTH}} : {text}", file=sys.stderr if error else sys.stdout, flush=True)
+        """Rows of at most LINE_LIMIT characters; the message's own line breaks are joined, and every row after the
+        first is indented to the message column. A prefix too long for that leaves the message 40 characters."""
+        head = f"{cls.prefix} : {stage:<{STAGE_WIDTH}} : "
+        width = max(LINE_LIMIT, len(head) + 40)
+        lines = textwrap.fill(" ".join(text.split()), width, initial_indent=head, subsequent_indent=" " * len(head))
+        print(lines or head.rstrip(), file=sys.stderr if error else sys.stdout, flush=True)
 
 
 def _saved_text(record: dict) -> str:
