@@ -533,11 +533,11 @@ def check_unsave_posts(folder: Path) -> None:
     message, _, actions, results, _ = unsave_run(folder, {"a": "not_saved"})
     assert not message and not clicks(actions) and results == [("a", "not_saved")]
 
-    # Pages that don't clearly show this post as saved are skipped without a click; three in a row stop the run.
+    # Pages that don't clearly show this post as saved are skipped without a click; the run goes on to the end.
     odd = {"a": "two", "b": "none", "c": "both", "d": "saved"}
     message, _, actions, results, _ = unsave_run(folder, odd)
-    assert "3 posts in a row" in message and not clicks(actions)
-    assert results == [("a", "skipped"), ("b", "skipped"), ("c", "skipped")]
+    assert not message and clicks(actions) == ["d"]
+    assert results[:3] == [("a", "skipped"), ("b", "skipped"), ("c", "skipped")] and results[-1] == ("d", "unsaved")
     for kind in ("another", "elsewhere"):
         message, _, actions, results, _ = unsave_run(folder, {"a": kind})
         assert not clicks(actions) and results == [("a", "skipped")], kind
@@ -545,12 +545,12 @@ def check_unsave_posts(folder: Path) -> None:
     message, _, actions, _, reports = unsave_run(folder, mixed)
     assert not message and clicks(actions) == ["c"] and len(reports) == 5
 
-    # The click didn't last: unconfirmed, not clicked again, and the run moves on. Three in a row stop it.
+    # The click didn't last: unconfirmed, not clicked again, and the run moves on, even after three in a row.
     message, _, actions, results, _ = unsave_run(folder, {"a": "saved", "b": "saved"}, sticks=False)
     assert not message and clicks(actions) == ["a", "b"]
     assert results == [("a", "attempt"), ("a", "unconfirmed"), ("b", "attempt"), ("b", "unconfirmed")]
     message, _, actions, _, _ = unsave_run(folder, dict.fromkeys("abcd", "saved"), sticks=False)
-    assert "3 posts in a row" in message and clicks(actions) == ["a", "b", "c"]
+    assert not message and clicks(actions) == ["a", "b", "c", "d"]
 
     # A "try again later" pop-up after the click stops the run before the reload.
     message, _, actions, results, _ = unsave_run(
