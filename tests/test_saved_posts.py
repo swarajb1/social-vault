@@ -977,12 +977,12 @@ def check_login_download(folder: Path) -> None:
         code, _ = run(batch)
         assert code == 0 and steps() == [("fetch", "b4")]
 
-        # A skipped unsave keeps the download. Three in a row, counted across downloads, stop the run.
+        # A skipped unsave keeps the download, and skipped unsaves never stop the run.
         pages.update(dict.fromkeys(("s1", "s2", "s3", "s4"), "two"))
         write_batch("s1", "s2", "s3", "s4")
         code, text = run(batch)
-        assert code == 1 and tried == ["s1", "s2", "s3"] and clicks(actions) == [] and ends == [True]
-        assert "3 posts in a row" in text and Marks(status).get("s1")["status"] == "available"
+        assert tried == ["s1", "s2", "s3", "s4"] and clicks(actions) == [] and ends == [True], (code, text)
+        assert "posts in a row" not in text and Marks(status).get("s1")["status"] == "available"
 
         # An unconfirmed unsave keeps the download and the run moves on to the next link.
         pages.clear()

@@ -15,7 +15,6 @@ from saved_posts.unsave import UnsaveLog
 
 POST_URL = "https://www.instagram.com/p/{}/"
 BUTTON_READS = 10  # two seconds apart
-MAX_SKIPPED_IN_A_ROW = 3
 PAGE, WINDOW = "main", '[role="dialog"]'  # where the post's bookmark is looked for
 
 _PAGE_POST = """
@@ -136,20 +135,12 @@ def unsave_one(
 
 def unsaver(
     browser: Browser, qualifies: Callable[[str], bool], log: UnsaveLog, report: Callable[[str, str], None],
-    scope: str = PAGE, max_skipped: int = MAX_SKIPPED_IN_A_ROW,
+    scope: str = PAGE,
 ) -> Callable[[str], None]:
-    """Unsave one post per call. An unconfirmed unsave moves on; stop when pages keep looking wrong.
-    max_skipped 0 never stops."""
-    skipped = 0
+    """Unsave one post per call. Skipped or unconfirmed posts never stop the run."""
 
     def unsave(post_id: str) -> None:
-        nonlocal skipped
-        result = unsave_one(browser, post_id, qualifies, log, scope)
-        report(post_id, result)
-        skipped = skipped + 1 if result in ("skipped", "unconfirmed") else 0
-        if max_skipped and skipped >= max_skipped:
-            raise StopRun(f"{skipped} posts in a row were skipped or unconfirmed. Instagram's page may have changed, "
-                          "or it is blocking unsaves.")
+        report(post_id, unsave_one(browser, post_id, qualifies, log, scope))
 
     return unsave
 
@@ -158,8 +149,8 @@ def unsave_posts(
     browser: Browser, post_ids: list[str], qualifies: Callable[[str], bool], log: UnsaveLog,
     report: Callable[[str, str], None],
 ) -> None:
-    """Work through every link; skipped or unconfirmed posts never stop the run."""
-    unsave = unsaver(browser, qualifies, log, report, max_skipped=0)
+    """Work through every link."""
+    unsave = unsaver(browser, qualifies, log, report)
     for count, post_id in enumerate(post_ids, 1):
         PostLine.start(count, len(post_ids), POST_URL.format(post_id), link_width=POST_LINK_WIDTH)
         unsave(post_id)
