@@ -630,7 +630,8 @@ def check_unsave_command(folder: Path) -> None:
     log_file.write_text('{"post_id": "done", "result": "unsaved"}')  # no final newline
     log = UnsaveLog(log_file)
     log.write("second", "unconfirmed")  # not final: it is opened again
-    assert log.done() == {"done"} and len(log_file.read_text().splitlines()) == 2
+    log.write("gone", "skipped")  # final: a page that didn't look as expected while logged in isn't opened again
+    assert log.done() == {"done", "gone"} and len(log_file.read_text().splitlines()) == 3
     entry = json.loads(log_file.read_text().splitlines()[1])
     assert list(entry) == ["time", "post_id", "link", "result"] and entry["link"] == base + "second/"
     database = folder / "downloads" / "vault.db"

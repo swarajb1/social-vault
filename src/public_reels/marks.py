@@ -18,7 +18,7 @@ DOWNLOAD_COLUMNS = ["post_id", "link", "status", "reason", "checked_at"]  # all 
 UNSAVE_COLUMNS = ["unsave", "unsave_at"]
 HEADER = DOWNLOAD_COLUMNS + UNSAVE_COLUMNS
 AVAILABLE, FAILED = "available", "failed"
-UNSAVE_VALUES = ("", "unsaved", "not_saved")
+UNSAVE_VALUES = ("", "unsaved", "not_saved", "skipped")
 
 
 class Completed:
@@ -111,7 +111,7 @@ class Marks:
             self._write()
 
     def set_unsaves(self, results: list[tuple[str, str, str]]) -> int:
-        """Record (post ID, "unsaved" or "not_saved", time) for downloaded posts. Return how many rows changed."""
+        """Record (post ID, "unsaved", "not_saved" or "skipped", time) for downloaded posts. Return how many rows changed."""
         changed = 0
         with self._locked():
             for post_id, result, when in results:

@@ -15,7 +15,7 @@ from urllib.parse import urlsplit
 from public_reels.marks import AVAILABLE, Marks
 from saved_posts.instagram.saved import post_id as id_from_link
 
-DONE = ("unsaved", "not_saved")  # a post with one of these in the log isn't opened again
+DONE = ("unsaved", "not_saved", "skipped")  # a post with one of these in the log isn't opened again
 
 
 class UnsaveLog:
