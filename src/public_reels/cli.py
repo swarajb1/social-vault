@@ -29,6 +29,7 @@ DOWNLOAD_PAUSE_SECONDS = 5
 DEFAULT_LIMIT = 10
 PAUSE_SECONDS = (DOWNLOAD_PAUSE_SECONDS, DOWNLOAD_PAUSE_SECONDS)
 RATE_LIMIT_SIGNS = ("exceeded the rate-limit", "HTTP Error 429", "HTTPError 429")
+BAD_REQUEST_SIGNS = ("HTTP Error 400", "HTTPError 400")  # that post only: marked failed, but never stops or fails a run
 
 
 def _printable(text: str | None) -> str:
@@ -196,7 +197,7 @@ def download(links_path: Path = LINKS) -> int:
 
     store = Store(DOWNLOADS)
     session = SessionCsv(DOWNLOADS / "sessions")
-    failures = 0
+    failures = bad_requests = 0
     pause = False  # an already saved post makes no request, so nothing to wait after
     line_width, link_width = PostLine.widths(links)
     for count, (number, link) in enumerate(links, 1):
@@ -209,6 +210,7 @@ def download(links_path: Path = LINKS) -> int:
             pause = downloaded
         except ERRORS as error:
             failures += 1
+            bad_requests += any(sign in str(error) for sign in BAD_REQUEST_SIGNS)
             PostLine.say("public", f"failed: {error}", error=True)
             continue
         if downloaded:
@@ -225,7 +227,7 @@ def download(links_path: Path = LINKS) -> int:
         print(f"Session CSV: {session.path}")
     if failures:
         print(f"{failures} of {len(links)} links had errors.", file=sys.stderr)
-    return 1 if failures else 0
+    return 1 if failures - bad_requests else 0
 
 
 def download_saved(links_path: Path, status_path: Path, limit: int, retry_failed: bool) -> int:
@@ -284,7 +286,7 @@ class SavedRun:
         self.stop_signs, self.max_failures, self.reason_prefix = stop_signs, max_failures, reason_prefix
         self.on_available, self.on_marked, self.completed, self.method = on_available, on_marked, completed, method
         self.session = SessionCsv(DOWNLOADS / "sessions")
-        self.failures = self.downloaded = self.already = self.in_a_row = 0
+        self.failures = self.downloaded = self.already = self.bad_requests = self.in_a_row = 0
         self.by_stage: Counter[tuple[str, str]] = Counter()  # (stage, "downloaded" or "failed")
         self.stopped = ""  # why the run must stop; empty while it may go on
 
@@ -339,7 +341,10 @@ class SavedRun:
                                     "Check the login, then run again.")
                 return
             self.failures += 1
-            self.in_a_row += 1
+            if any(sign in str(error) for sign in BAD_REQUEST_SIGNS):
+                self.bad_requests += 1
+            else:
+                self.in_a_row += 1
             self.marks.mark(post_id, link, FAILED, f"{self.reason_prefix}{error}")
             self.on_marked(post_id)
         else:
@@ -373,7 +378,7 @@ class SavedRun:
             print(f"{waiting} not tried yet or still to retry. Run again to continue.")
         if self.stopped:
             print(f"Stopped: {self.stopped}", file=sys.stderr)
-        return 1 if self.failures or invalid or self.stopped else 0
+        return 1 if self.failures - self.bad_requests or invalid or self.stopped else 0
 
 
 def run_saved(

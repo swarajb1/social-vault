@@ -1018,6 +1018,12 @@ def check_login_download(folder: Path) -> None:
         code, text = run(batch)
         assert tried == ["d1", "d2", "d3"] and "3 links failed in a row" in text and not steps()
 
+        # HTTP 400 is that post only: any number in a row neither stops nor fails the run.
+        broken.update({name: video.ReelError("Video info extraction failed: HTTP Error 400: Bad Request")
+                       for name in ("d1", "d2", "d3")})
+        code, text = run(batch)
+        assert code == 0 and tried == ["d4", "d5", "d1", "d2", "d3"] and "Stopped" not in text, (code, text)
+
         # No session cookie after login: nothing is requested.
         session["cookies"] = [cookie_dict("csrftoken", "TOPSECRET")]
         code, text = run(batch)

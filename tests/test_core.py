@@ -435,6 +435,13 @@ def check_saved_run(folder: Path) -> None:
         run(limit=5, retry=True)
         assert tried == ids[5:] + ids[:2]
 
+        # An HTTP 400 is that post only: marked failed, but the command doesn't fail.
+        status.unlink()
+        write_links(["b1", "b2"])
+        broken["b1"] = "ERROR: [Instagram] b1: Video info extraction failed: HTTP Error 400: Bad Request"
+        code, _ = run()
+        assert code == 0 and statuses() == {"b1": "failed", "b2": "available"}
+
         # A rate limit stops at once and leaves that link unmarked.
         status.unlink()
         write_links(["r1", "r2", "r3"])
