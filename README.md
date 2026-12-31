@@ -204,11 +204,11 @@ make insta-login-download FILE=temp/batch.txt LIMIT=all   # every link in anothe
 ```
 
 - **Which links:** without `FILE`, those marked `failed` in `status.csv` that have no complete download. The saved links file isn't read or changed. With `FILE`, every Instagram link in it that has no complete download, plus downloaded ones with no finished unsave in the log. Those are only unsaved (`PREVIEW=1` shows them as `unsave only`) and go first. Then come untried links, then failed ones, tried longest ago first. `LIMIT` caps all of them together.
-- **Each post:** download, then open its page in the same logged-in Chrome and [unsave it](#unsaving) in the same way as `insta-unsave`. A failed download stays saved. A post logged as `unsaved` or `not_saved` isn't opened again.
+- **Each post:** download, then open its page in the same logged-in Chrome and [unsave it](#unsaving) in the same way as `insta-unsave`. A failed download stays saved. A post logged as `unsaved`, `not_saved` or `skipped` isn't opened again.
 - It logs in as described above, then copies the browser's Instagram cookies into `yt-dlp` **in memory only**. They aren't written to a file or printed. It tries to log out when the run ends.
 - There are **20 seconds between a post, including its unsave, and the next download**. The items of one carousel are downloaded together. Posts that only need unsaving use the browser waits: page load, then 5 to 10 seconds.
 - Files, `vault.db`, `status.csv` and the session CSV work as in public mode. A failure's reason starts with `Logged in:`. The unsave columns are updated when the run starts and ends; during the run, `unsave_log.jsonl` records progress. If you unsave a restricted post and later lose access to it, you may not get it back.
-- **It stops** if `yt-dlp` drops the session cookie, on HTTP 401, 403 or 429, on a message containing `checkpoint` or `challenge` or a recognised rate limit, or after 3 failures in a row. An HTTP 400 marks that post failed but never counts toward the 3 or the exit code. It also stops if an unsave can't be confirmed, or 3 unsaves in a row are skipped. A link that stops a download isn't marked, except by the 3 failures rule. It doesn't restart itself. A security check that `yt-dlp` reports another way counts as an ordinary failure.
+- **It stops** if `yt-dlp` drops the session cookie, on HTTP 401, 403 or 429, on a message containing `checkpoint` or `challenge` or a recognised rate limit, or after 3 failures in a row. An HTTP 400 marks that post failed but never counts toward the 3 or the exit code. A skipped or unconfirmed unsave never stops the run. A link that stops a download isn't marked, except by the 3 failures rule. It doesn't restart itself. A security check that `yt-dlp` reports another way counts as an ordinary failure.
 
 ### Downloading from the saved page
 
@@ -225,7 +225,7 @@ make insta-saved-page-download            # 10 posts
   2. Downloaded, now or earlier: the bookmark in the post window is clicked once and the window must then show `Save`. A failed download stays saved.
   3. A post that `vault.db` already has isn't downloaded again, even if its files were moved away. It's only unsaved, also when the log says it was unsaved or skipped before, and `status.csv` is updated when the run ends. A post with an empty file is downloaded again.
 - **`LIMIT`** counts every post the walk handles, including those that are only unsaved. It must be a number: `all` isn't accepted. There's no preview. The saved links file isn't read or changed.
-- **Unsaving in the window** follows the same rules as [unsaving](#unsaving): `attempt` is logged before the click, results go to `unsave_log.jsonl`, and 3 skipped or unconfirmed posts in a row stop the run. One difference: the post page is reloaded to confirm an unsave, but the window would close on a reload, so here only the icon turning to `Save` confirms it. One earlier unsave in this window looked done and the post later showed as saved again; why is unknown. Check your first ones on your phone.
+- **Unsaving in the window** follows the same rules as [unsaving](#unsaving): `attempt` is logged before the click, results go to `unsave_log.jsonl`, and a skipped or unconfirmed post doesn't stop the run. One difference: the post page is reloaded to confirm an unsave, but the window would close on a reload, so here only the icon turning to `Save` confirms it. One earlier unsave in this window looked done and the post later showed as saved again; why is unknown. Check your first ones on your phone.
 - A public rate-limit message stops the run at once, without a retry or a login try, and the link isn't marked. Other public errors are only printed. The logged-in try's errors follow the stop rules of `insta-login-download`.
 - Once a post is marked in `status.csv`, downloaded, only unsaved or failed, every line of it is removed from `private_data/saved_posts_original.txt`, the file `insta-move-links` takes links from, if it's there. Other lines are kept. A rate-limited post, or one the run didn't reach, stays.
 - `completed.csv` records `public` or `logged_in` for each post, depending on which try worked. A post that fails all three tries is marked `failed` in `status.csv` with the logged-in error, starting with `Logged in:`.
@@ -238,9 +238,9 @@ make insta-saved-page-download            # 10 posts
 
 **`make insta-unsave` changes your account.** It opens up to 10 links; set `LIMIT=1`, another number, or `LIMIT=all`. Any non-empty `PREVIEW` value only lists the links, without Chrome or a login. A preview can't tell whether a post is still saved.
 
-**Which links:** those in `private_data/saved-posts/instagram/links.txt`, then those in `status.csv` next to it, where downloaded links are moved, in file order, where the post has been downloaded, with or without a login, and no recorded file is empty. Files moved away don't matter. Posts the log shows as `unsaved` or `not_saved` aren't opened again, even if you save one again later. Without `downloads/vault.db`, or with a log line it can't read, it stops before opening Chrome. Your saved posts page isn't visited.
+**Which links:** those in `private_data/saved-posts/instagram/links.txt`, then those in `status.csv` next to it, where downloaded links are moved, in file order, where the post has been downloaded, with or without a login, and no recorded file is empty. Files moved away don't matter. Posts the log shows as `unsaved`, `not_saved` or `skipped` aren't opened again, even if you save one again later. Without `downloads/vault.db`, or with a log line it can't read, it stops before opening Chrome. Your saved posts page isn't visited.
 
-**For each link,** it opens the post's own page. Only if the page shows that post with exactly one `Remove` bookmark icon, and the files are still present, it logs the attempt, clicks that button once, reloads and looks for `Save`. Nothing else on a post is clicked. Before opening, clicking and reloading, it waits for the page to finish loading, then a random 5 to 10 seconds: about 25 seconds a post plus loading. The login form's steps, and the first action after the 30 second login wait, are paced the same way. A page that doesn't finish loading in 30 seconds stops the run.
+**For each link,** it opens the post's own page. Only if the page shows that post with exactly one `Remove` bookmark icon, and no recorded file is empty, it logs the attempt, clicks that button once, reloads and looks for `Save`. Nothing else on a post is clicked. Before opening, clicking and reloading, it waits for the page to finish loading, then a random 5 to 10 seconds: about 25 seconds a post plus loading. The login form's steps, and the first action after the 30 second login wait, are paced the same way. A page that doesn't finish loading in 30 seconds stops the run.
 
 Results go to `private_data/saved-posts/instagram/unsave_log.jsonl`, one line each:
 
@@ -249,8 +249,8 @@ Results go to `private_data/saved-posts/instagram/unsave_log.jsonl`, one line ea
 | `attempt` | About to click. Written to disk before the click. |
 | `unsaved` | The reloaded page showed `Save`. |
 | `not_saved` | It already showed `Save`. Nothing was clicked. |
-| `skipped` | The page didn't clearly show this post as saved or not saved. Three in a row stop the run. |
-| `unconfirmed` | The unsave couldn't be confirmed. It isn't clicked again and the run moves on; three skipped or unconfirmed posts in a row stop it. Check that post yourself. A later run opens it again. |
+| `skipped` | The page didn't clearly show this post as saved or not saved, which usually means the post is gone. The run moves on. Only `insta-saved-page-download` tries it again, if it comes across the post. |
+| `unconfirmed` | The unsave couldn't be confirmed. It isn't clicked again and the run moves on. Check that post yourself. A later run opens it again. |
 
 **Downloaded and unsaved in one place:** `private_data/saved-posts/instagram/status.csv`, the saved links status file, has two more columns, copied from the log:
 
@@ -258,6 +258,7 @@ Results go to `private_data/saved-posts/instagram/unsave_log.jsonl`, one line ea
 |---|---|---|---|
 | `available` | `unsaved` | time | Downloaded, then unsaved by the app |
 | `available` | `not_saved` | time | Downloaded; was already not saved |
+| `available` | `skipped` | time | Downloaded; its page didn't look as expected, so it wasn't unsaved |
 | `available` | blank | blank | Downloaded; no finished unsave recorded |
 | `failed` | blank | blank | Download failed |
 
