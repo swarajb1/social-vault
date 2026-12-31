@@ -145,7 +145,7 @@ Each post is marked in `status.csv` next to the links file:
 - There's a 5 second pause between download attempts, the same as `make download`.
 - Failed links don't stop the run; it stops only when it recognises a rate limit. A rate-limited link isn't marked. The rate limit messages haven't been seen in a real run.
 - Links marked `failed` are taken from the status file. They're skipped until you use `RETRY=1`, or until [`insta-login-download`](#downloading-while-logged-in) tries them with your login. Retries try new links first, then the ones that failed longest ago.
-- A post with a missing or zero byte file is downloaded again once you add its link back to the links file.
+- A post with a zero byte file is downloaded again once you add its link back to the links file. A post whose files were moved away or deleted isn't: `vault.db` still has it.
 - The command ends with an error if any link failed.
 
 ## Saved posts mode
@@ -191,7 +191,7 @@ If you see `LOG OUT NOT CONFIRMED`, you may still be logged in on Instagram's si
 
 ### Downloading while logged in
 
-**This command changes your account: it unsaves each post once it's downloaded.** You don't get a chance to check the files first. "Downloaded" means every recorded file is present and isn't empty, and the history and description CSV were written. It doesn't show that a file plays, or that a carousel has every item in the live post. Saving a post again may not restore its place or collections.
+**This command changes your account: it unsaves each post once it's downloaded.** You don't get a chance to check the files first. "Downloaded" means no recorded file is empty, and the history and description CSV were written. It doesn't show that a file plays, or that a carousel has every item in the live post. Saving a post again may not restore its place or collections.
 
 **This sends your logged-in session through `yt-dlp`, which isn't your browser.** Instagram's terms restrict automated collection. It can end the session, ask for a security check, or limit or disable your account. The pauses and stop rules don't remove this risk. Save only posts you have permission to save.
 
@@ -220,9 +220,9 @@ make insta-saved-page-download            # 10 posts
 - **How it moves:** it logs in, opens your All posts saved page (from `saved_url.txt`, as `insta-collect` does) and clicks the first post. The post opens in a window over the saved page. After each post it presses the right arrow key for the next one. Chrome never opens a post's own link. If the next post doesn't show within 20 seconds, the run ends there: the end of your saved posts, or the page didn't move on.
 - **Each post, before the next one:**
   1. Not downloaded yet: a public download without your login. If it fails, a second public try after 5 seconds. If that fails too, a download with your login after 5 seconds. The downloads use `yt-dlp` with the post's address, outside Chrome.
-  2. Downloaded, now or earlier, with every file present: the bookmark in the post window is clicked once and the window must then show `Save`. A failed download stays saved.
-  3. Already downloaded and unsaved: passed over, without a click.
-- **`LIMIT`** counts posts that needed a download or an unsave. Passed-over posts don't count. It must be a number: `all` isn't accepted. There's no preview. The saved links file isn't read or changed.
+  2. Downloaded, now or earlier: the bookmark in the post window is clicked once and the window must then show `Save`. A failed download stays saved.
+  3. A post that `vault.db` already has isn't downloaded again, even if its files were moved away. It's only unsaved, also when the log says it was unsaved or skipped before, and `status.csv` is updated when the run ends. A post with an empty file is downloaded again.
+- **`LIMIT`** counts every post the walk handles, including those that are only unsaved. It must be a number: `all` isn't accepted. There's no preview. The saved links file isn't read or changed.
 - **Unsaving in the window** follows the same rules as [unsaving](#unsaving): `attempt` is logged before the click, results go to `unsave_log.jsonl`, and 3 skipped or unconfirmed posts in a row stop the run. One difference: the post page is reloaded to confirm an unsave, but the window would close on a reload, so here only the icon turning to `Save` confirms it. One earlier unsave in this window looked done and the post later showed as saved again; why is unknown. Check your first ones on your phone.
 - A public rate-limit message stops the run at once, without a retry or a login try, and the link isn't marked. Other public errors are only printed. The logged-in try's errors follow the stop rules of `insta-login-download`.
 - Once a post is marked in `status.csv`, downloaded, only unsaved or failed, every line of it is removed from `private_data/saved_posts_original.txt`, the file `insta-move-links` takes links from, if it's there. Other lines are kept. A rate-limited post, or one the run didn't reach, stays. The file isn't locked: don't run this and `insta-move-links` at the same time.
@@ -236,7 +236,7 @@ make insta-saved-page-download            # 10 posts
 
 **`make insta-unsave` changes your account.** It opens up to 10 links; set `LIMIT=1`, another number, or `LIMIT=all`. Any non-empty `PREVIEW` value only lists the links, without Chrome or a login. A preview can't tell whether a post is still saved.
 
-**Which links:** those in `private_data/saved-posts/instagram/links.txt`, then those in `status.csv` next to it, where downloaded links are moved, in file order, where the post has been downloaded, with or without a login, and every recorded file is present and isn't empty. Posts the log shows as `unsaved` or `not_saved` aren't opened again, even if you save one again later. Without `downloads/vault.db`, or with a log line it can't read, it stops before opening Chrome. Your saved posts page isn't visited.
+**Which links:** those in `private_data/saved-posts/instagram/links.txt`, then those in `status.csv` next to it, where downloaded links are moved, in file order, where the post has been downloaded, with or without a login, and no recorded file is empty. Files moved away don't matter. Posts the log shows as `unsaved` or `not_saved` aren't opened again, even if you save one again later. Without `downloads/vault.db`, or with a log line it can't read, it stops before opening Chrome. Your saved posts page isn't visited.
 
 **For each link,** it opens the post's own page. Only if the page shows that post with exactly one `Remove` bookmark icon, and the files are still present, it logs the attempt, clicks that button once, reloads and looks for `Save`. Nothing else on a post is clicked. Before opening, clicking and reloading, it waits for the page to finish loading, then a random 5 to 10 seconds: about 25 seconds a post plus loading. The login form's steps, and the first action after the 30 second login wait, are paced the same way. A page that doesn't finish loading in 30 seconds stops the run.
 

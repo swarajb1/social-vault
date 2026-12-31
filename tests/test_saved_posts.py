@@ -973,10 +973,18 @@ def check_login_download(folder: Path) -> None:
         code, text = run(batch)
         assert code == 0 and len(opened) == count and "Chrome wasn't opened" in text
 
-        # A finished post whose file is gone is downloaded again, but not opened to unsave again.
-        Path(Store(store_root).get("instagram", "b4")["files"][0]).unlink()
+        # A finished post whose file is empty is downloaded again, but not opened to unsave again.
+        b4 = Path(Store(store_root).get("instagram", "b4")["files"][0])
+        b4.write_text("")
         code, _ = run(batch)
         assert code == 0 and steps() == [("fetch", "b4")]
+
+        # A file moved away isn't downloaded again: a finished post is left alone, another is only unsaved.
+        b4.unlink()
+        Path(store_post(Store(store_root), "b5", f"{base}b5/")["files"][0]).unlink()
+        write_batch("b4", "b5")
+        code, _ = run(batch)
+        assert code == 0 and tried == [] and steps() == [("open", "b5"), ("click", "b5")]
 
         # A skipped unsave keeps the download, and skipped unsaves never stop the run.
         pages.update(dict.fromkeys(("s1", "s2", "s3", "s4"), "two"))
@@ -1241,16 +1249,19 @@ def check_saved_page_walk(folder: Path) -> None:
             raise video.ReelError("gone")
         return store_post(post_id), True
 
-    # b was downloaded and unsaved before; e was downloaded but is still saved.
+    # b was downloaded and unsaved before, then saved again; e was downloaded, and its file was moved away.
     store_post("b")
-    store_post("e")
+    for name in store_post("e")["files"]:
+        Path(name).unlink()
+    for name in store_post("g")["files"]:  # a broken download
+        Path(name).write_text("")
     UnsaveLog(log_file).write("b", "unsaved")
     original = folder / "original.txt"
     drivers: list[WindowDriver] = []
 
     @contextlib.contextmanager
     def fake_chrome():
-        drivers.append(WindowDriver(["a", "b", "c", "e", "d"], actions, log_file))
+        drivers.append(WindowDriver(["a", "b", "c", "e", "d", "g"], actions, log_file))
         yield drivers[-1]
 
     def log_in(browser, _url_file, credentials=None):
@@ -1283,30 +1294,32 @@ def check_saved_page_walk(folder: Path) -> None:
         assert code == 0 and steps == [("fetch", "a"), ("click", "a")], steps
         assert drivers[-1].server["a"] == "not_saved"
 
-        # The rest: b is passed, c fails every try and stays saved, e is only unsaved, d needs the login.
+        # a, b and e are only unsaved, c fails every try and stays saved, d needs the login, g is downloaded again.
         broken.add("c")
         login_only.add("d")
         code, steps, text = run(10)
         assert code == 1 and steps == [
-            ("arrow", "a"), ("arrow", "b"),
+            ("click", "a"), ("arrow", "a"), ("click", "b"), ("arrow", "b"),
             ("fetch", "c"), ("fetch", "c"), ("fetch", "c"), ("arrow", "c"),
             ("click", "e"), ("arrow", "e"),
             ("fetch", "d"), ("fetch", "d"), ("fetch", "d"), ("click", "d"), ("arrow", "d"),
+            ("fetch", "g"), ("click", "g"), ("arrow", "g"),
         ], steps
         assert "the end of your saved posts" in text
         post_lines = [line for line in text.splitlines() if base in line]
         # Every line about a post has its two " : " separators in the same columns.
         assert len({(line.index(" : "), line.index(" : ", line.index(" : ") + 1)) for line in post_lines}) == 1
         stages = [line.split(" : ")[1].strip() for line in post_lines]
-        assert stages == ["check", "check", "public", "public", "logged in", "stored", "unsave",
-                          "public", "public", "logged in", "unsave"], stages  # a and b passed, then c, e, d
-        assert post_lines[0].startswith(" " * len("[ 1/10]")) and post_lines[1].endswith("passed")
-        assert post_lines[2].startswith(f"[ 1/10] {base}c/ ") and post_lines[-1].startswith(f"[ 3/10] {base}d/ ")
-        assert ("Downloaded 1 (public 0, logged in 1), already saved 1, failed 1 (public 0, logged in 1), "
+        assert stages == ["stored", "unsave", "stored", "unsave", "public", "public", "logged in",
+                          "stored", "unsave", "public", "public", "logged in", "unsave",
+                          "public", "unsave"], stages  # a, b, c, e, d, g
+        assert post_lines[0].startswith(f"[ 1/10] {base}a/ ") and post_lines[-1].startswith(f"[ 6/10] {base}g/ ")
+        assert ("Downloaded 2 (public 1, logged in 1), already saved 3, failed 1 (public 0, logged in 1), "
                 "invalid lines 0.") in text
-        assert drivers[-1].server == {"a": "saved", "b": "saved", "c": "saved", "e": "not_saved", "d": "not_saved"}
+        assert drivers[-1].server == {**dict.fromkeys("abedg", "not_saved"), "c": "saved"}
+        assert {post_id for post_id, row in Marks(status).rows.items() if row["unsave"] == "unsaved"} == set("abedg")
         rows = (folder / "completed.csv").read_text(encoding="utf-8-sig").splitlines()[1:]
-        assert [row.split(",")[2] for row in rows] == ["public", "logged_in"] and rows[1].startswith("d,")
+        assert [row.split(",")[2] for row in rows] == ["public", "logged_in", "public"] and rows[1].startswith("d,")
         assert Marks(status).get("c")["reason"] == "Logged in: gone"
         assert original.read_text() == f"# keep\n{base}z/\n"  # a and c were marked, so they left the file
 

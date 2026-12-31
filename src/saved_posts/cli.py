@@ -431,14 +431,14 @@ def saved_page_download(limit: int) -> int:
     """Log in, open the saved page and its first post, then for each post: download it (public first, then logged
     in) and unsave it in the post window, then press the right arrow key for the next one.
 
-    No post's link is opened in Chrome. limit (above zero; there is no "all") caps the posts that need a download
-    or an unsave; posts passed over don't count.
+    A post in the download history is only unsaved, even if its files were moved away or the log says it was
+    unsaved before: it is on the saved page now. One with an empty file is downloaded again.
+    No post's link is opened in Chrome. limit (above zero; there is no "all") caps the posts handled.
     """
     if not public_cli.tools_found():
         return 1
     log = UnsaveLog(UNSAVE_LOG)
     try:
-        done = log.done()
         completed = Completed(COMPLETED)
     except (OSError, ValueError) as error:  # before Chrome, so you don't log in for nothing
         print(f"Error: {error}", file=sys.stderr)
@@ -448,14 +448,9 @@ def saved_page_download(limit: int) -> int:
         saved.log_in(browser, SAVED_URL, credentials=credentials)
         cookies = _cookies(browser)
         methods: dict[str, str] = {}
-
-        def unsave_unfinished(post_id: str) -> None:
-            if post_id not in done:
-                unsave_post(post_id)
-
         run = public_cli.SavedRun(
             marks, store, public_first(cookies, methods, fetch=save_post), LOGGED_IN_STOP_SIGNS,
-            LOGGED_IN_MAX_FAILURES, "Logged in: ", on_available=unsave_unfinished, on_marked=_drop_original,
+            LOGGED_IN_MAX_FAILURES, "Logged in: ", on_available=unsave_post, on_marked=_drop_original,
             completed=completed, method=methods.get,
         )
         print("Opening your first saved post. Each action waits for the page to load, then 5 to 10 seconds.",
@@ -464,21 +459,16 @@ def saved_page_download(limit: int) -> int:
         handled = 0
         while post_id:
             link = post.POST_URL.format(post_id)
-            needed = _to_handle([(0, link)], marks, store, done, failed_only=False)
-            if not needed:  # outside the run's count, so no counter
-                PostLine.start(0, limit, link, link_width=public_cli.POST_LINK_WIDTH)
-                PostLine.say("check", "already downloaded and unsaved, passed")
+            handled += 1
+            PostLine.start(handled, limit, link, link_width=public_cli.POST_LINK_WIDTH)
+            record = saved_record(link, store, redo_empty=True)
+            if record:  # downloaded earlier: only the unsave is left
+                run.keep(post_id, link, record)
             else:
-                handled += 1
-                PostLine.start(handled, limit, link, link_width=public_cli.POST_LINK_WIDTH)
-                record = saved_record(link, store, redo_empty=True)
-                if record:  # downloaded earlier: only the unsave is left
-                    run.keep(post_id, link, record)
-                else:
-                    run.attempt(post_id, link)
-                if run.stopped or handled >= limit:
-                    break
-                time.sleep(POST_GAP_SECONDS)
+                run.attempt(post_id, link)
+            if run.stopped or handled >= limit:
+                break
+            time.sleep(POST_GAP_SECONDS)
             post_id = post.next_post(browser, post_id)
         if post_id is None:
             print("The next post didn't show: the end of your saved posts, or the page didn't move on.")

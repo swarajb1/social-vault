@@ -71,14 +71,18 @@ def _upload_date(info: dict) -> str | None:
 
 
 def saved_record(link: str, store: Store, redo_empty: bool = False) -> dict | None:
-    """Return the post's record if every file is present. With redo_empty, a zero byte file counts as missing."""
+    """Return the post's record if every file is present.
+
+    With redo_empty, for saved posts, only a zero byte file counts as missing: an absent one was moved away on purpose.
+    """
     platform, post_id, _ = parse_url(link)
     record = store.get(platform, post_id)
     if record is None:
         return None
     paths = [Path(name) for name in record["files"]]
-    present = all(path.is_file() and (path.stat().st_size > 0 or not redo_empty) for path in paths)
-    return record if present else None
+    if redo_empty:
+        return None if any(path.is_file() and path.stat().st_size == 0 for path in paths) else record
+    return record if all(path.is_file() for path in paths) else None
 
 
 def save_post(link: str, store: Store, redo_empty: bool = False, cookies: tuple | list = ()) -> tuple[dict, bool]:

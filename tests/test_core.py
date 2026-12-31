@@ -407,13 +407,14 @@ def check_saved_run(folder: Path) -> None:
         code, _ = run(retry=True)  # an empty links file still retries from the status file
         assert code == 0 and tried == ["b"] and set(statuses().values()) == {"available"}
 
-        # A missing or zero byte file is downloaded again when its link is added back.
+        # A zero byte file is downloaded again when its link is added back. A file moved away isn't.
         files = [Path(store.get("instagram", i)["files"][0]) for i in ("a", "c")]
         files[0].unlink()
         files[1].write_bytes(b"")
         write_links(["a", "c"])
         run()
-        assert tried == ["a", "c"] and all(f.stat().st_size > 0 for f in files)
+        assert tried == ["c"] and files[1].stat().st_size > 0 and not files[0].exists()
+        assert statuses()["a"] == "available" and links.read_text() == ""
         # A re-download keeps the first row; already saved posts get none.
         assert [row[0] for row in completed()] == ["a", "c", "d", "b"]
 
