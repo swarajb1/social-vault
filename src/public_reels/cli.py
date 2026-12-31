@@ -1,6 +1,7 @@
 """Command line entry point. Paths are relative to the folder the command runs in."""
 
 import argparse
+import fcntl
 import os
 import random
 import shutil
@@ -10,7 +11,8 @@ import tempfile
 import textwrap
 import time
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from functools import partial
 from pathlib import Path
 
@@ -21,6 +23,7 @@ from public_reels.video import ReelError
 
 LINKS = Path("private_data/links.txt")
 DOWNLOADS = Path("downloads")
+LOCK = Path("private_data/.run.lock")
 SCOPE = "Public posts only (Facebook: reels only)"
 ERRORS = (ValueError, ReelError, OSError, sqlite3.Error)
 DOWNLOAD_PAUSE_SECONDS = 5
@@ -30,6 +33,23 @@ DEFAULT_LIMIT = 10
 PAUSE_SECONDS = (DOWNLOAD_PAUSE_SECONDS, DOWNLOAD_PAUSE_SECONDS)
 RATE_LIMIT_SIGNS = ("exceeded the rate-limit", "HTTP Error 429", "HTTPError 429")
 BAD_REQUEST_SIGNS = ("HTTP Error 400", "HTTPError 400")  # that post only: marked failed, but never stops or fails a run
+
+
+@contextmanager
+def only_run() -> Iterator[None]:
+    """Hold the lock that every changing command shares, or exit if one is running. It ends with the process."""
+    LOCK.parent.mkdir(parents=True, exist_ok=True)
+    with LOCK.open("a+", encoding="utf-8") as file:
+        try:
+            fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            file.seek(0)
+            sys.exit(f"Error: another command is still running ({file.read().strip()}). "
+                     "Nothing was changed. Run this again when it has finished.")
+        file.truncate(0)
+        file.write(" ".join(sys.argv[1:]))
+        file.flush()
+        yield
 
 
 def _printable(text: str | None) -> str:
@@ -71,7 +91,7 @@ def _instagram_id(line: str) -> str | None:
 def remove_link(path: Path, post_id: str) -> None:
     """Take every line of this post out of the links file. Other lines are kept byte for byte.
 
-    ponytail: no file lock, so a link appended by insta-collect during the rewrite could be lost. Don't run both.
+    only_run keeps other commands from changing the file during the rewrite.
     """
     lines = path.read_bytes().decode("utf-8").split("\n")
     kept = [line for line in lines if _instagram_id(line) != post_id]
@@ -99,7 +119,7 @@ def move_links(source: Path, links_path: Path, status_path: Path, count: int) ->
 
     Links already in links_path or status_path are taken out of source but not added again. They are added
     before source is rewritten, so a crash in between leaves a link in both files, never in neither.
-    ponytail: no lock on links_path, so don't run this while a saved links download or collect runs.
+    only_run keeps other commands from changing either file meanwhile.
     """
     try:
         lines = source.read_bytes().decode("utf-8").split("\n")
@@ -512,15 +532,18 @@ def main() -> None:
     if arguments.command == "list":
         sys.exit(show_list())
     if arguments.command == "move-links":
-        sys.exit(move_links(arguments.source, arguments.links, arguments.status, arguments.count))
+        with only_run():
+            sys.exit(move_links(arguments.source, arguments.links, arguments.status, arguments.count))
     if arguments.status is None:
         if arguments.limit is not None or arguments.retry_failed:
             parser.error("--limit and --retry-failed need --status")
-        sys.exit(download(arguments.links or LINKS))
+        with only_run():
+            sys.exit(download(arguments.links or LINKS))
     if arguments.links is None:
         parser.error("--status needs --links")
     limit = DEFAULT_LIMIT if arguments.limit is None else arguments.limit
-    sys.exit(download_saved(arguments.links, arguments.status, limit, arguments.retry_failed))
+    with only_run():
+        sys.exit(download_saved(arguments.links, arguments.status, limit, arguments.retry_failed))
 
 
 if __name__ == "__main__":

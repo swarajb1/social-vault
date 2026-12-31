@@ -8,6 +8,7 @@ import http.cookiejar
 import io
 import json
 import sqlite3
+import sys
 import tempfile
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -1336,6 +1337,41 @@ def check_saved_page_walk(folder: Path) -> None:
          public_cli.time.sleep, public_cli.shutil.which) = originals
 
 
+def check_one_command_at_a_time(folder: Path) -> None:
+    """While another command holds the lock, only previews start."""
+    started: list[str] = []
+    names = ("collect", "download", "saved_page_download", "unsave")
+    originals = [getattr(cli, name) for name in names]
+    lock, arguments, set_signal = public_cli.LOCK, sys.argv, cli.signal.signal
+    for name in names:
+        setattr(cli, name, lambda *_, name=name: started.append(name) or 0)
+    public_cli.LOCK, cli.signal.signal = folder / "private" / ".run.lock", lambda *_: None
+
+    def run(*command: str):
+        sys.argv = ["saved-posts", "instagram", *command]
+        try:
+            cli.main()
+        except SystemExit as stopped:
+            return stopped.code
+        raise AssertionError("main didn't exit")
+
+    try:
+        sys.argv = ["x", "first", "command"]
+        with public_cli.only_run():
+            for command in ("collect", "download", "saved-download", "unsave"):
+                assert "still running (first command)" in run(command)
+            assert started == []
+            assert run("unsave", "--preview") == 0 and run("download", "--preview") == 0
+            assert started == ["unsave", "download"]
+        started.clear()
+        assert [run(command) for command in ("collect", "download", "saved-download", "unsave")] == [0] * 4
+        assert started == list(names)
+    finally:
+        public_cli.LOCK, sys.argv, cli.signal.signal = lock, arguments, set_signal
+        for name, original in zip(names, originals):
+            setattr(cli, name, original)
+
+
 if __name__ == "__main__":
     check_pacing_and_collect()
     check_stops()
@@ -1352,4 +1388,5 @@ if __name__ == "__main__":
         check_login_download(Path(temporary) / "login-download")
         check_public_first(Path(temporary) / "public-first")
         check_saved_page_walk(Path(temporary) / "walk")
+        check_one_command_at_a_time(Path(temporary) / "lock")
     print("saved posts checks passed")

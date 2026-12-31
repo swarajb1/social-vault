@@ -64,11 +64,13 @@ Run these from the project root:
 | `make insta-saved-page-download` | [**Logs in**, opens your first saved post and moves on with the right arrow key: downloads each post publicly first, then with your login, then **unsaves** it](#downloading-from-the-saved-page) |
 | `make insta-collect` | [Adds your saved post links](#saved-posts-mode) to the saved links file |
 | `make insta-unsave` | [**Unsaves**](#unsaving) posts you've downloaded, link by link. `PREVIEW=1` only lists them. |
-| `make insta-move-links` | Moves the last 200 Instagram links of `private_data/saved_posts_original.txt` to the end of the saved links file, in order. `COUNT=` sets another number. Links already in the saved links or status file are taken out but not added again. Don't run it during `insta-saved-download` or `insta-collect`. |
+| `make insta-move-links` | Moves the last 200 Instagram links of `private_data/saved_posts_original.txt` to the end of the saved links file, in order. `COUNT=` sets another number. Links already in the saved links or status file are taken out but not added again. |
 | `make insta-unsave-list` | Lists every downloaded link still to [unsave](#unsaving). Opens no Chrome and changes nothing. |
 | `make test` | Runs the offline checks |
 
 The `insta-login-download`, `insta-saved-page-download`, `insta-collect` and `insta-unsave` commands run the `saved-posts` mode. The others run `public-reels`. If you call `poetry run public-reels download` directly, run it from the project root, because the app looks for `private_data/links.txt` and `downloads/` in the current folder.
+
+**Only one command that changes something runs at a time.** They share a lock, `private_data/.run.lock`. If one is running, the next stops at once with an error that names it, and changes nothing. The lock ends with the command, also after a crash or `Ctrl-C`, so never delete the file. `make insta-unsave-list`, `PREVIEW=1` runs and `public-reels list` only read, so they work at any time. The lock doesn't cover your own edits to a links file during a run.
 
 ### Terminal lines
 
@@ -185,7 +187,7 @@ If you see `LOG OUT NOT CONFIRMED`, you may still be logged in on Instagram's si
 - After a security check or rate limit, it tries once. It doesn't solve or dismiss a check, or navigate away from a security check page.
 - A crash, forced quit, power loss or lost connection can prevent logout. After a forced quit, Chrome may stay open and logged in: close it yourself.
 
-- `insta-collect` only appends posts that aren't already in the saved links file or its status file, comparing post IDs. **Don't run it while `insta-saved-download` runs:** neither locks the links file, so a link appended during a removal could be lost. It reads the file again before adding a link, so a link added during the run isn't repeated. The file isn't locked: two writes at the same instant could still repeat one. It never changes existing lines.
+- `insta-collect` only appends posts that aren't already in the saved links file or its status file, comparing post IDs. It reads the file again before adding a link, so a link you add by hand during the run isn't repeated. It never changes existing lines.
 - The run stops on a login page, security check or recognised rate-limit message. The message text checks haven't been seen in a real run. The app doesn't hide that the browser is automated.
 - Reaching several scrolls with nothing new doesn't prove every saved post was found.
 
@@ -205,7 +207,7 @@ make insta-login-download FILE=temp/batch.txt LIMIT=all   # every link in anothe
 - **Each post:** download, then open its page in the same logged-in Chrome and [unsave it](#unsaving) in the same way as `insta-unsave`. A failed download stays saved. A post logged as `unsaved` or `not_saved` isn't opened again.
 - It logs in as described above, then copies the browser's Instagram cookies into `yt-dlp` **in memory only**. They aren't written to a file or printed. It tries to log out when the run ends.
 - There are **20 seconds between a post, including its unsave, and the next download**. The items of one carousel are downloaded together. Posts that only need unsaving use the browser waits: page load, then 5 to 10 seconds.
-- Files, `vault.db`, `status.csv` and the session CSV work as in public mode. A failure's reason starts with `Logged in:`. The unsave columns are updated when the run starts and ends; during the run, `unsave_log.jsonl` records progress. If you unsave a restricted post and later lose access to it, you may not get it back. **Don't run this and another download or unsave command at the same time.**
+- Files, `vault.db`, `status.csv` and the session CSV work as in public mode. A failure's reason starts with `Logged in:`. The unsave columns are updated when the run starts and ends; during the run, `unsave_log.jsonl` records progress. If you unsave a restricted post and later lose access to it, you may not get it back.
 - **It stops** if `yt-dlp` drops the session cookie, on HTTP 401, 403 or 429, on a message containing `checkpoint` or `challenge` or a recognised rate limit, or after 3 failures in a row. An HTTP 400 marks that post failed but never counts toward the 3 or the exit code. It also stops if an unsave can't be confirmed, or 3 unsaves in a row are skipped. A link that stops a download isn't marked, except by the 3 failures rule. It doesn't restart itself. A security check that `yt-dlp` reports another way counts as an ordinary failure.
 
 ### Downloading from the saved page
@@ -225,7 +227,7 @@ make insta-saved-page-download            # 10 posts
 - **`LIMIT`** counts every post the walk handles, including those that are only unsaved. It must be a number: `all` isn't accepted. There's no preview. The saved links file isn't read or changed.
 - **Unsaving in the window** follows the same rules as [unsaving](#unsaving): `attempt` is logged before the click, results go to `unsave_log.jsonl`, and 3 skipped or unconfirmed posts in a row stop the run. One difference: the post page is reloaded to confirm an unsave, but the window would close on a reload, so here only the icon turning to `Save` confirms it. One earlier unsave in this window looked done and the post later showed as saved again; why is unknown. Check your first ones on your phone.
 - A public rate-limit message stops the run at once, without a retry or a login try, and the link isn't marked. Other public errors are only printed. The logged-in try's errors follow the stop rules of `insta-login-download`.
-- Once a post is marked in `status.csv`, downloaded, only unsaved or failed, every line of it is removed from `private_data/saved_posts_original.txt`, the file `insta-move-links` takes links from, if it's there. Other lines are kept. A rate-limited post, or one the run didn't reach, stays. The file isn't locked: don't run this and `insta-move-links` at the same time.
+- Once a post is marked in `status.csv`, downloaded, only unsaved or failed, every line of it is removed from `private_data/saved_posts_original.txt`, the file `insta-move-links` takes links from, if it's there. Other lines are kept. A rate-limited post, or one the run didn't reach, stays.
 - `completed.csv` records `public` or `logged_in` for each post, depending on which try worked. A post that fails all three tries is marked `failed` in `status.csv` with the logged-in error, starting with `Logged in:`.
 - There are 20 seconds after each handled post, then the right arrow. Every click and key press waits for the page to load, then 5 to 10 seconds. The window stays open while a post downloads.
 - Rate-limit words are looked for in pop-ups, and the post window counts as one, so a caption containing them stops the run.
@@ -259,9 +261,9 @@ Results go to `private_data/saved-posts/instagram/unsave_log.jsonl`, one line ea
 | `available` | blank | blank | Downloaded; no finished unsave recorded |
 | `failed` | blank | blank | Download failed |
 
-They're updated when an unsave run starts and ends, including a stopped run. If a run is killed, the next one fills them in. A downloaded post without a row gets one; a post never downloaded doesn't. The download command keeps these columns. A file the app doesn't understand stops the run before Chrome opens. `PREVIEW=1` changes nothing. `insta-saved-download` and `insta-unsave` can run at the same time: each change to this file waits for a lock (`.status.csv.lock` next to it), reads the file again and only then writes, so neither undoes the other. `insta-login-download` still runs on its own, as above.
+They're updated when an unsave run starts and ends, including a stopped run. If a run is killed, the next one fills them in. A downloaded post without a row gets one; a post never downloaded doesn't. The download command keeps these columns. A file the app doesn't understand stops the run before Chrome opens. `PREVIEW=1` changes nothing. Each change to this file waits for a lock (`.status.csv.lock` next to it), reads the file again and only then writes.
 
-- "Downloaded" means the recorded files are present. It doesn't show that they open or play, or that a carousel download has every item in the live post.
+- "Downloaded" means `vault.db` has the post and no recorded file is empty. It doesn't show that they open or play, or that a carousel download has every item in the live post.
 - Saving a post again may not restore its place or collections.
 - A reload showing `Save` may not prove the unsave will last: check your first one again later.
 - Pages must be in English. While the bookmark button is showing, rate-limit words are looked for only in pop-ups, so captions don't stop the run.

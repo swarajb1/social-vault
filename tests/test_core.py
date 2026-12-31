@@ -7,6 +7,7 @@ import io
 import json
 import sqlite3
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -552,6 +553,35 @@ def check_post_lines() -> None:
     assert lines[1].endswith(" : logged in : downloaded: x") and lines[0].endswith(" : public    : downloaded: x")
 
 
+def check_only_run(folder: Path) -> None:
+    """A second command exits, names the first and changes nothing. A killed command leaves no lock behind."""
+    folder.mkdir()
+    source, links = folder / "source.txt", folder / "links.txt"
+    source.write_text("https://www.instagram.com/p/a/\n")
+    hold = ("import time; from public_reels.cli import only_run\n"
+            "with only_run():\n    print('held', flush=True); time.sleep(60)")
+    holder = subprocess.Popen([sys.executable, "-c", hold, "first", "command"], cwd=folder, stdout=subprocess.PIPE,
+                              text=True)
+
+    def run(*arguments: str) -> subprocess.CompletedProcess:
+        return subprocess.run([sys.executable, "-m", "public_reels.cli", *arguments], cwd=folder, capture_output=True,
+                              text=True, check=False)
+
+    move = ("move-links", "--from", "source.txt", "--links", "links.txt", "--status", "status.csv")
+    try:
+        assert holder.stdout.readline() == "held\n"
+        for command in (move, ("download",), ("download", "--links", "links.txt", "--status", "status.csv")):
+            result = run(*command)
+            assert result.returncode == 1 and "still running (first command)" in result.stderr, result
+        assert source.read_text() == "https://www.instagram.com/p/a/\n" and not links.exists()
+        assert run("list").returncode == 0  # only reads
+    finally:
+        holder.kill()
+        holder.communicate()
+    result = run(*move)
+    assert result.returncode == 0 and links.read_text() == "https://www.instagram.com/p/a/\n", result
+
+
 if __name__ == "__main__":
     check_error_messages()
     check_post_lines()
@@ -566,4 +596,5 @@ if __name__ == "__main__":
         check_marks(Path(temporary))
         check_saved_run(Path(temporary))
         check_move_links(Path(temporary))
+        check_only_run(Path(temporary) / "lock")
     print("all checks passed")

@@ -76,8 +76,7 @@ class LinkFile:
     def add(self, post_id: str) -> None:
         if post_id in self.known:
             return
-        # Read again just before writing: the file may have changed during the run.
-        # ponytail: no file lock, so two writes at the same instant could still repeat a link
+        # Read again just before writing: you may have edited the file during the run. Other commands can't (only_run).
         needs_newline = self._read()
         if post_id in self.known:
             return
@@ -506,13 +505,15 @@ def main() -> None:
     arguments = parser.parse_args()
     for number in (signal.SIGTERM, signal.SIGHUP):  # closing the terminal also logs out first
         signal.signal(number, _interrupt)
-    if arguments.command == "collect":
-        sys.exit(collect(arguments.scrolls))
-    if arguments.command == "download":
-        sys.exit(download(arguments.links, arguments.limit, arguments.preview))
-    if arguments.command == "saved-download":
-        sys.exit(saved_page_download(arguments.limit))
-    sys.exit(unsave(arguments.limit, arguments.preview))
+    # A preview changes nothing, so it may run beside another command.
+    with contextlib.nullcontext() if getattr(arguments, "preview", False) else public_cli.only_run():
+        if arguments.command == "collect":
+            sys.exit(collect(arguments.scrolls))
+        if arguments.command == "download":
+            sys.exit(download(arguments.links, arguments.limit, arguments.preview))
+        if arguments.command == "saved-download":
+            sys.exit(saved_page_download(arguments.limit))
+        sys.exit(unsave(arguments.limit, arguments.preview))
 
 
 if __name__ == "__main__":
